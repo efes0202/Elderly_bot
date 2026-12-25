@@ -40,4 +40,4 @@ De e2e-test gebruikt headless Chrome/Chromium (`CHROME` of `/usr/bin/google-chro
 
 Workflow: `.github/workflows/pages.yml` (`configure-pages@v5`, `upload-pages-artifact@v3`, `deploy-pages@v4`).
 
-Als Pages nog uit staat: **Settings → Pages → Source: GitHub Actions**. Daarna: https://efes0202.github.io/Elderly_bot/
+Pages-bron: **GitHub Actions**. Live demo: https://efes0202.github.io/Elderly_bot/
