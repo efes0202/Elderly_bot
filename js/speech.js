@@ -26,7 +26,7 @@ export function stopSpeaking() {
   }
 }
 
-export function speakDutch(text, { muted, volume, calm, onend } = {}) {
+export function speakDutch(text, { muted, volume, calm, rate, onend } = {}) {
   if (muted || !speechSupported() || !text) {
     if (onend) onend();
     return false;
@@ -35,7 +35,7 @@ export function speakDutch(text, { muted, volume, calm, onend } = {}) {
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'nl-BE';
-    u.rate = calm ? 0.82 : 1;
+    u.rate = typeof rate === 'number' ? rate : calm ? 0.82 : 1;
     u.pitch = 1;
     u.volume = Math.max(0, Math.min(1, volume ?? 0.9));
     const voice = pickDutchVoice();
