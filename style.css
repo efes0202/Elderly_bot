@@ -37,13 +37,21 @@ body[data-view="senior"] #app,body[data-view="onboarding"] #app{overflow:hidden}
 .toast.show{opacity:1;transform:translate(-50%,0)}
 
 .senior-stage{display:flex;flex-direction:column;flex:1;min-height:0}
-.senior{width:min(560px,100%);margin:0 auto;padding:28px 20px 12px;flex:1;overflow-y:auto}
+.senior{width:min(560px,100%);margin:0 auto;padding:20px 20px 28px;flex:1;min-height:0;overflow-y:auto}
+.senior-stage{overflow:hidden}
 .greet{text-align:center;margin-bottom:18px}
 .hello{margin:0;font-size:34px;font-weight:650;letter-spacing:-.03em}
 .ask{margin:8px 0 0;color:var(--ink-2);font-size:17px}
 .senior.type-xl .hello,body.type-xl .hello{font-size:42px}
 .senior.type-xl .subtitle,body.type-xl .subtitle{font-size:32px}
 .senior.captions-clear .subtitle{font-size:30px;line-height:1.35}
+.senior.is-confirm .speech-btn{width:88px;height:88px}
+.senior.is-confirm .speech-btn svg{width:34px;height:34px}
+.senior.is-confirm .subtitle{font-size:22px}
+.senior.is-confirm .sim-note,.senior.is-confirm .day-recap,.senior.is-confirm .ask{display:none}
+.senior.is-confirm .greet{margin-bottom:6px}
+.senior.is-confirm .hello{font-size:28px}
+.senior.is-confirm .speech-wrap{margin:2px 0 8px}
 
 .speech-wrap{display:flex;flex-direction:column;align-items:center;gap:10px;margin:8px 0 16px}
 .speech-btn{position:relative;width:132px;height:132px;border:none;border-radius:50%;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;box-shadow:0 16px 36px rgba(31,94,75,.22)}
@@ -70,6 +78,7 @@ body[data-view="senior"] #app,body[data-view="onboarding"] #app{overflow:hidden}
 .btn-ja{background:var(--accent);color:#fff}
 .btn-nee{background:#F5F2EE;color:var(--ink)}
 .quick{margin:8px 0 18px}
+.home-row{display:flex;gap:8px;justify-content:center;margin:0 0 12px}
 
 .sos-bar{flex:none;padding:10px 16px calc(12px + env(safe-area-inset-bottom))}
 .sos-btn{width:min(560px,100%);margin:0 auto;display:flex;justify-content:center;min-height:64px;border:none;border-radius:18px;background:var(--red);color:#fff;padding:12px 18px}
@@ -150,12 +159,24 @@ body[data-view="senior"] #app,body[data-view="onboarding"] #app{overflow:hidden}
   .day-recap{display:none}
   .subtitle-card{padding:16px;margin:12px 0}
   .subtitle-card.idle{display:none}
+  .sim-note{display:none}
+  .senior{padding-bottom:20px}
   .med-prompt p{font-size:16px}
   .speech-wrap{margin:4px 0 10px}
   .step-pill span{display:none}
 }
 .onboard{display:flex;flex-direction:column;flex:1;min-height:0}
-.onboard-card{width:min(720px,100%);margin:0 auto;padding:24px 20px 28px;flex:1;overflow:auto}
+.onboard-card{width:min(720px,100%);margin:0 auto;padding:24px 20px 120px;flex:1;overflow:auto}
+.demo-start{width:100%;min-height:56px;font-size:18px;margin:8px 0}
+.type-fallback{display:flex;gap:8px;margin:10px 0}
+.type-fallback input{flex:1;min-height:48px;border:1px solid var(--line);border-radius:14px;padding:10px 12px;font-size:18px}
+.sim-note,.sync-banner{color:var(--muted);font-size:13px;text-align:center}
+.friends-panel,.family-thread{margin:12px 0}
+.friend-list{list-style:none;margin:0 0 12px;padding:0}
+.friend-list li{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+.friend-list span{display:block;color:var(--ink-2);font-size:13px}
+.home-row{display:flex;gap:8px;justify-content:center;margin:8px 0}
+.quick-pill,.btn-ok,.btn-ja,.sos-btn{min-height:48px}
 .onboard h1{margin:4px 0 8px;font-size:32px;letter-spacing:-.03em}
 .privacy-note{margin:10px 0 16px;color:var(--muted);font-size:13px}
 .progress-track{height:6px;background:#EFEBE6;border-radius:999px;overflow:hidden}

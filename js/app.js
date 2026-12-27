@@ -1,5 +1,8 @@
 import { loadState, saveState, clearState } from './state.js';
 import {
+  addFamilyMessage,
+  addFriend,
+  addFriendMessage,
   applyOnboardingAnswers,
   confirmMedication,
   confirmPending,
@@ -12,10 +15,14 @@ import {
   medicationPrompt,
   medicationStatus,
   monthSummary,
+  removeFriend,
   setApprovalDecision,
+  setFriendStatus,
   startScenario,
   upsertCalendarEvent,
 } from './engine.js';
+import { startDemoPersona } from './demo.js';
+import { buildEmailDraft, draftStatusText, TEST_INBOX } from './mail.js';
 import {
   emptyAnswers,
   isOnboardingComplete,
@@ -26,6 +33,18 @@ import {
 } from './onboarding.js';
 import { emergencyModalModel, buildEmergencyFeedItem, EMERGENCY_DISCLAIMER } from './emergency.js';
 import { speakDutch, startListening, stopSpeaking, recognitionSupported } from './speech.js';
+import { ensureSocialState } from './demo.js';
+import {
+  activeConfig,
+  pairingToken,
+  pairingUrl,
+  pullState,
+  pushState,
+  rememberPairingToken,
+  saveStoredConfig,
+  syncConfigured,
+  syncStatusText,
+} from './sync.js';
 
 const app = document.getElementById('app');
 const toastEl = document.getElementById('toast');
@@ -37,11 +56,26 @@ let speaking = false;
 let recognizer = null;
 let toastTimer = 0;
 let stepErrors = [];
+let undoState = null;
+let seniorPanel = 'home';
+let lastSync = null;
+let syncTimer = 0;
 
 function persist() {
   const result = saveState(state);
   if (!result.ok) toast('Opslaan in deze browser is niet gelukt. De antwoorden blijven alleen in dit venster.');
+  scheduleSync();
   return result.ok;
+}
+
+function scheduleSync() {
+  if (!syncConfigured()) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(async () => {
+    lastSync = await pushState(state);
+    const status = document.getElementById('syncStatus');
+    if (status) status.textContent = syncStatusText(lastSync);
+  }, 400);
 }
 
 function toast(msg) {
@@ -63,14 +97,20 @@ function setView(view) {
 }
 
 function applyEngine(next, { speak = true } = {}) {
+  undoState = structuredClone(state);
   const openEmergency = next.openEmergency;
+  const openEmailConfirm = next.openEmailConfirm;
   delete next.openEmergency;
+  delete next.openEmailConfirm;
   state = next;
   persist();
   render();
   if (openEmergency) {
     openEmergencyModal();
     return;
+  }
+  if (openEmailConfirm && state.emailDraft) {
+    openEmailModal(state.emailDraft);
   }
   if (speak && state.conversation?.subtitle) speakReply(state.conversation.subtitle);
 }
@@ -111,12 +151,8 @@ function onSpeechButton() {
     return;
   }
   if (!recognitionSupported()) {
-    toast('Microfoon is hier niet beschikbaar. Kies een voorbeeld.');
-    const reply = `U mag ook op een voorbeeld drukken, ${greetingName(state)}.`;
-    state = { ...state, conversation: { ...state.conversation, status: 'idle', assistantText: reply, subtitle: reply } };
-    persist();
-    render();
-    speakReply(reply);
+    toast('Microfoon is hier niet beschikbaar. Typ uw vraag hieronder.');
+    document.getElementById('typeFallback')?.focus();
     return;
   }
   listening = true;
@@ -212,9 +248,11 @@ function renderOnboarding() {
     <section class="onboard" data-view="onboarding">
       <div class="onboard-card">
         <p class="kicker">${editing ? 'Profiel aanpassen' : 'Eerst het profiel'}</p>
-        <h1>${editing ? 'Profiel bijwerken' : 'Welkom bij Elderly Bot'}</h1>
-        <p class="lead">Beantwoord alle vragen. Daarna opent de demo. Voorbeelden in de velden zijn alleen hints.</p>
+        <h1>${editing ? 'Profiel bijwerken' : step === 0 ? 'Welkom bij Eldy' : escapeHtml(meta.title)}</h1>
+        ${step === 0 && !editing ? `<p class="lead">Beantwoord alle vragen voor een persoonlijk profiel. Voorbeelden in de velden zijn alleen hints.</p>
         <p class="privacy-note">Deze demo bewaart gegevens alleen in deze browser. Gebruik bij voorkeur fictieve gegevens.</p>
+        <button type="button" class="btn-ok demo-start" id="startDemoPersona">Start testdemo met Jeanne Vermeulen</button>
+        <p class="muted">De testdemo vult een fictief profiel in één klik. De volledige vragenlijst blijft verplicht voor een eigen profiel.</p>` : `<p class="privacy-note">Gegevens blijven alleen in deze browser.</p>`}
         <div class="progress-track" aria-hidden="true"><span style="width:${((step + 1) / ONBOARDING_STEPS.length) * 100}%"></span></div>
         <p class="progress-label">Stap ${step + 1} van ${ONBOARDING_STEPS.length} · ${escapeHtml(meta.title)}</p>
         ${stepErrors.length ? `<div class="form-errors" id="formErrors">${stepErrors.map((e) => `<p>${escapeHtml(e)}</p>`).join('')}</div>` : ''}
@@ -432,7 +470,107 @@ function saveOnboardProgress(nextAnswers = collectOnboardForm()) {
   persist();
 }
 
+function renderFriendsPanel() {
+  const friends = state.friends || [];
+  return `
+    <section class="surface friends-panel" id="friendsPanel">
+      <h2>Vrienden</h2>
+      <p class="muted">Berichten tussen vrienden blijven in Eldy. Een uitnodiging per e-mail wordt alleen klaargezet, niet automatisch verzonden.</p>
+      <ul class="friend-list">
+        ${friends.length ? friends.map((f) => `
+          <li>
+            <div>
+              <b>${escapeHtml(f.name)}</b>
+              <span>${escapeHtml(f.phone || f.email || '')} · ${f.status === 'accepted' ? 'vriend' : f.status === 'incoming' ? 'wil vriend worden' : 'uitnodiging klaar'}</span>
+            </div>
+            <div class="approval-btns">
+              ${f.status === 'incoming' ? `<button type="button" class="btn-ok" data-accept-friend="${escapeHtml(f.id)}">Aanvaarden</button>` : ''}
+              ${f.status === 'accepted' ? `<button type="button" class="btn-soft" data-msg-friend="${escapeHtml(f.id)}">Bericht</button>
+              <button type="button" class="btn-soft" data-invite-friend="${escapeHtml(f.id)}">Uitnodigen</button>` : ''}
+              <button type="button" class="btn-text" data-remove-friend="${escapeHtml(f.id)}">Verwijderen</button>
+            </div>
+          </li>`).join('') : '<li class="muted">Nog geen vrienden.</li>'}
+      </ul>
+      <form class="cal-form" id="addFriendForm">
+        <label>Naam <input name="friendName" required placeholder="naam"></label>
+        <label>Telefoon of e-mail <input name="friendPhone" placeholder="0470 00 00 00"></label>
+        <label>E-mail <input name="friendEmail" type="email" placeholder="optioneel"></label>
+        <button type="submit" class="btn-ok">Vriend toevoegen</button>
+      </form>
+    </section>`;
+}
+
+function renderFamilyThread(who) {
+  const msgs = [...(state.familyMessages || [])].sort((a, b) => new Date(a.at) - new Date(b.at));
+  return `
+    <section class="surface family-thread" id="familyThread-${who}">
+      <h2>Berichten met familie</h2>
+      <ol class="timeline">
+        ${msgs.length ? msgs.map((m) => `
+          <li>
+            <b>${m.from === 'family' ? escapeHtml(familyDisplayName(state)) : escapeHtml(state.profile.fullName || 'U')}</b>
+            <span>${escapeHtml(m.text)}</span>
+          </li>`).join('') : '<li class="muted">Nog geen berichten.</li>'}
+      </ol>
+    </section>`;
+}
+
+function openEmailModal(draft) {
+  if (!draft) return;
+  modalRoot.hidden = false;
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop" data-close-mail="1"></div>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mailTitle">
+      <h2 id="mailTitle">E-mail klaarzetten?</h2>
+      <p class="em-lead">${escapeHtml(draftStatusText(draft))}</p>
+      <p class="muted">Eldy verstuurt niets zelf. U bevestigt eerst. Daarna opent Gmail of uw mailprogramma. Controleer de tekst voor u op verzenden drukt.</p>
+      <p><b>Aan</b> ${escapeHtml(draft.to)}<br><b>Onderwerp</b> ${escapeHtml(draft.subject)}</p>
+      <button type="button" class="btn-ok" id="confirmMailOpen">Ja, open de e-mail</button>
+      <button type="button" class="btn-soft" data-close-mail="1">Nee, nog niet</button>
+    </div>`;
+}
+
+function openPreparedMail(draft) {
+  const gmail = window.open(draft.gmailUrl, '_blank', 'noopener');
+  if (!gmail) window.location.href = draft.mailtoUrl;
+  toast('E-mail geopend. Nog niet verzonden door Eldy.');
+}
+
+function renderSeniorMessages() {
+  return `
+    <section class="senior-stage" data-view="senior">
+      <div class="senior">
+        <div class="home-row"><button type="button" class="btn-soft" id="homeBtn">Terug naar start</button></div>
+        <h1 class="hello">Berichten</h1>
+        ${renderFamilyThread('senior')}
+        <button type="button" class="btn-ok" id="familyMsgBtn">Bericht aan familie</button>
+      </div>
+      <div class="sos-bar">
+        <button type="button" class="sos-btn" id="sosBtn">
+          <span class="sos-txt"><b>Noodgeval · Bel 112</b><span>${escapeHtml(EMERGENCY_DISCLAIMER)}</span></span>
+        </button>
+      </div>
+    </section>`;
+}
+
+function renderSeniorFriends() {
+  return `
+    <section class="senior-stage" data-view="senior">
+      <div class="senior">
+        <div class="home-row"><button type="button" class="btn-soft" id="homeBtn">Terug naar start</button></div>
+        ${renderFriendsPanel()}
+      </div>
+      <div class="sos-bar">
+        <button type="button" class="sos-btn" id="sosBtn">
+          <span class="sos-txt"><b>Noodgeval · Bel 112</b><span>${escapeHtml(EMERGENCY_DISCLAIMER)}</span></span>
+        </button>
+      </div>
+    </section>`;
+}
+
 function renderSenior() {
+  if (seniorPanel === 'friends') return renderSeniorFriends();
+  if (seniorPanel === 'messages') return renderSeniorMessages();
   const c = state.conversation || {};
   const pending = !!state.pending;
   const greet = greetingName(state);
@@ -458,7 +596,13 @@ function renderSenior() {
         <div class="audio-row">
           <button type="button" class="pill" id="muteBtn" aria-pressed="${state.muted ? 'true' : 'false'}">${state.muted ? 'Geluid uit' : 'Geluid aan'}</button>
           <button type="button" class="pill" id="calmBtn" aria-pressed="${state.calmSpeech ? 'true' : 'false'}">Rustig tempo</button>
+          <button type="button" class="pill" id="repeatBtn">Herhaal</button>
         </div>
+        <form class="type-fallback" id="typeForm">
+          <input id="typeFallback" name="typed" placeholder="Typ hier als spreken niet lukt" autocomplete="off">
+          <button type="submit" class="btn-ok">Zeg</button>
+        </form>
+        <p class="sim-note">Spraak gebruikt de microfoon van uw browser. Eldy is een simulatie zonder echte AI-tokens en geeft geen medisch advies.</p>
         ${state.profile.dayOverviewRepeat ? `<p class="day-recap">${escapeHtml(dayOverviewText(state))}</p>` : ''}
         <div class="subtitle-card ${c.status === 'idle' ? 'idle' : ''}" id="subtitleCard" aria-live="polite">
           <p class="subtitle" id="subtitle">${escapeHtml(c.subtitle || '')}</p>
@@ -485,6 +629,12 @@ function renderSenior() {
           <button type="button" class="quick-pill" data-scenario="afspraak">Afspraken</button>
           ${state.profile.takesMedication ? '<button type="button" class="quick-pill" data-scenario="pilletjes">Pilletjes</button>' : ''}
           <button type="button" class="quick-pill" data-scenario="vergeten">${escapeHtml(fam.split(' ')[0] || 'Familie')}?</button>
+          <button type="button" class="quick-pill" id="messagesBtn">Berichten</button>
+          <button type="button" class="quick-pill" id="friendsBtn">Vrienden</button>
+        </div>
+        <div class="home-row">
+          <button type="button" class="btn-soft" id="homeBtn">Start</button>
+          <button type="button" class="btn-soft" id="undoBtn" ${undoState ? '' : 'disabled'}>Ongedaan maken</button>
         </div>
       </div>
       <div class="sos-bar">
@@ -551,6 +701,16 @@ function renderFamily() {
                 </li>`).join('')}
             </ul>` : '<p class="muted">Geen medicatie in het leefprofiel.</p>'}
         </section>` : ''}
+        <section class="surface span2" id="familyChat">
+          <h2>Berichten met ${escapeHtml(p.fullName || 'de oudere')}</h2>
+          ${renderFamilyThread('family')}
+          <form class="cal-form" id="familyReplyForm">
+            <label class="span2">Antwoord <input name="reply" required placeholder="Typ een antwoord"></label>
+            <button type="submit" class="btn-ok">Antwoord bewaren</button>
+          </form>
+          <button type="button" class="btn-soft" id="familyEmailBtn">E-mail aan familie klaarzetten</button>
+          <p class="muted">Berichten in de demo blijven in deze browser. Een e-mail wordt alleen klaargezet, niet automatisch verzonden.</p>
+        </section>
         <section class="surface span2">
           <h2>Vandaag</h2>
           ${memCount >= 2 && p.familySignalRepeats && p.familySeesMemory ? `<p class="memory-note">Dagelijkse geheugensteun: de vraag over ${escapeHtml(fam)} werd ${memCount} keer gesteld. Geen diagnose.</p>` : ''}
@@ -600,7 +760,19 @@ function renderProfile() {
         </div>
         <div class="status-pill" id="linkStatus">${p.linked ? 'AI-agent gekoppeld aan leefprofiel' : 'Nog niet gekoppeld'}</div>
       </header>
-      <p class="privacy-note">Gegevens blijven alleen in deze browser. Gebruik bij voorkeur fictieve gegevens.</p>
+      <p class="privacy-note" id="syncStatus">${escapeHtml(syncStatusText(lastSync))}</p>
+      <section class="surface" id="supabaseSetup">
+        <h2>Supabase, optioneel</h2>
+        <p class="muted">Zonder deze gegevens blijft Eldy lokaal werken. Voer eerst <a href="./supabase/eldy_schema.sql">eldy_schema.sql</a> uit in de SQL Editor. Plak daarna alleen de Project URL en de anon public key.</p>
+        <form id="supabaseForm" class="setup-form">
+          <label>Project URL <input name="supabaseUrl" value="${escapeHtml(activeConfig().supabaseUrl)}" placeholder="https://xxxx.supabase.co" autocomplete="off"></label>
+          <label>Anon public key <input name="supabaseAnonKey" value="${escapeHtml(activeConfig().supabaseAnonKey)}" placeholder="anon key" autocomplete="off"></label>
+          <button type="submit" class="btn-ok">Supabase bewaren</button>
+        </form>
+        ${syncConfigured() ? `<p class="muted">Koppelcode voor een tweede toestel. Deel deze link alleen met familie.</p>
+        <p><a id="pairLink" href="${escapeHtml(pairingUrl())}">${escapeHtml(pairingUrl())}</a></p>
+        <p class="muted">Code: ${escapeHtml(pairingToken())}</p>` : ''}
+      </section>
       <section class="surface" id="profileOverview">
         <h2>Opgeslagen antwoorden</h2>
         <dl class="review-list">
@@ -635,10 +807,11 @@ function render() {
   else if (view === 'family') main = renderFamily();
   else if (view === 'setup') main = renderProfile();
   else main = renderSenior();
+  if (view !== 'senior') seniorPanel = 'home';
 
   app.innerHTML = `
     <header class="topbar">
-      <div class="brand">Elderly Bot</div>
+      <div class="brand">Eldy</div>
       ${complete ? `
       <div class="segmented" role="tablist" aria-label="Rol kiezen">
         <button type="button" class="viewbtn" data-view="senior" aria-pressed="${view === 'senior'}">Oudere</button>
@@ -693,6 +866,116 @@ function bind() {
     btn.addEventListener('click', () => applyEngine(startScenario(state, btn.dataset.scenario)));
   });
   document.getElementById('sosBtn')?.addEventListener('click', () => openEmergencyModal());
+  document.getElementById('startDemoPersona')?.addEventListener('click', () => {
+    state = startDemoPersona();
+    persist();
+    render();
+    speakReply(state.conversation.subtitle);
+  });
+  document.getElementById('repeatBtn')?.addEventListener('click', () => {
+    if (state.conversation?.subtitle) speakReply(state.conversation.subtitle);
+  });
+  document.getElementById('typeForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const typed = String(new FormData(e.target).get('typed') || '').trim();
+    if (typed) applyEngine(interpretUtterance(state, typed));
+  });
+  document.getElementById('familyMsgBtn')?.addEventListener('click', () => {
+    const text = prompt('Welk bericht wilt u aan familie sturen?');
+    if (!text) return;
+    applyEngine(interpretUtterance(state, 'bericht aan familie: ' + text));
+  });
+  document.getElementById('friendsBtn')?.addEventListener('click', () => {
+    seniorPanel = 'friends';
+    render();
+  });
+  document.getElementById('messagesBtn')?.addEventListener('click', () => {
+    seniorPanel = 'messages';
+    render();
+  });
+  document.getElementById('homeBtn')?.addEventListener('click', () => {
+    seniorPanel = 'home';
+    render();
+  });
+  document.getElementById('undoBtn')?.addEventListener('click', () => {
+    if (!undoState) return;
+    state = undoState;
+    undoState = null;
+    persist();
+    render();
+    toast('Vorige stap teruggezet.');
+  });
+  document.getElementById('familyReplyForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const reply = String(new FormData(e.target).get('reply') || '').trim();
+    if (!reply) return;
+    state = addFamilyMessage(state, 'family', reply);
+    persist();
+    render();
+  });
+  document.getElementById('familyEmailBtn')?.addEventListener('click', () => {
+    const draft = buildEmailDraft({
+      role: 'familie',
+      contactName: familyDisplayName(state),
+      subject: 'Bericht van familie',
+      body: 'Bericht vanuit het familieportaal van Eldy. Testdemo.',
+    });
+    state = { ...state, emailDraft: draft };
+    persist();
+    openEmailModal(draft);
+  });
+  document.getElementById('addFriendForm')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const name = String(fd.get('friendName') || '').trim();
+    const phone = String(fd.get('friendPhone') || '').trim();
+    const email = String(fd.get('friendEmail') || '').trim();
+    if (!name || (!phone && !email)) {
+      toast('Vul een naam en een telefoonnummer of e-mail in.');
+      return;
+    }
+    state = addFriend(state, { name, phone, email });
+    persist();
+    render();
+  });
+  app.querySelectorAll('[data-accept-friend]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state = setFriendStatus(state, btn.dataset.acceptFriend, 'accepted');
+      persist();
+      render();
+    });
+  });
+  app.querySelectorAll('[data-remove-friend]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state = removeFriend(state, btn.dataset.removeFriend);
+      persist();
+      render();
+    });
+  });
+  app.querySelectorAll('[data-msg-friend]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const text = prompt('Bericht aan deze vriend. Dit blijft in de demo, tenzij u later een e-mail klaarzet.');
+      if (!text) return;
+      state = addFriendMessage(state, btn.dataset.msgFriend, text);
+      persist();
+      render();
+      toast('Bericht bewaard in de demo. Niet verzonden.');
+    });
+  });
+  app.querySelectorAll('[data-invite-friend]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const friend = (state.friends || []).find((f) => f.id === btn.dataset.inviteFriend);
+      const draft = buildEmailDraft({
+        role: 'vriend',
+        contactName: friend?.name || 'vriend',
+        subject: 'Uitnodiging',
+        body: `${state.profile.fullName} nodigt u uit. Testdemo Eldy.`,
+      });
+      state = { ...state, emailDraft: draft };
+      persist();
+      openEmailModal(draft);
+    });
+  });
 
   app.querySelectorAll('[data-approve]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -799,6 +1082,20 @@ function bind() {
       render();
     });
   });
+  document.getElementById('supabaseForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    saveStoredConfig(fd.get('supabaseUrl'), fd.get('supabaseAnonKey'));
+    if (!syncConfigured()) {
+      lastSync = { skipped: true };
+      toast('Supabase is niet ingevuld. Eldy blijft lokaal werken.');
+      render();
+      return;
+    }
+    lastSync = await pushState(state);
+    toast(lastSync.ok ? 'Supabase is gekoppeld.' : 'Supabase was niet bereikbaar. Lokaal blijft bewaard.');
+    render();
+  });
   document.getElementById('editProfile')?.addEventListener('click', () => {
     state = {
       ...state,
@@ -818,7 +1115,11 @@ function bind() {
 modalRoot.addEventListener('click', (e) => {
   const t = e.target;
   if (!(t instanceof Element)) return;
-  if (t.closest('[data-close-em]') || t.closest('[data-close-reset]')) closeEmergencyModal();
+  if (t.closest('[data-close-em]') || t.closest('[data-close-reset]') || t.closest('[data-close-mail]')) closeEmergencyModal();
+  if (t.closest('#confirmMailOpen') && state.emailDraft) {
+    closeEmergencyModal();
+    openPreparedMail(state.emailDraft);
+  }
   if (t.closest('#bel112')) notifyEmergency('112');
   if (t.closest('#alarmCentre')) notifyEmergency('alarm');
   if (t.closest('#notifyFamily')) notifyEmergency('family');
@@ -833,4 +1134,26 @@ modalRoot.addEventListener('click', (e) => {
   }
 });
 
-render();
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+
+async function boot() {
+  const pair = new URLSearchParams(window.location.search).get('eldy');
+  if (pair) rememberPairingToken(pair);
+  if (syncConfigured()) {
+    const remote = await pullState();
+    if (remote.ok && remote.state && typeof remote.state === 'object' && remote.state.profile) {
+      state = ensureSocialState(remote.state);
+      saveState(state);
+      lastSync = { ok: true };
+    } else if (isOnboardingComplete(state)) {
+      lastSync = await pushState(state);
+    } else if (!remote.ok && !remote.skipped) {
+      lastSync = remote;
+    }
+  }
+  render();
+}
+
+boot();

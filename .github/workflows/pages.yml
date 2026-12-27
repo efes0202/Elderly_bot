@@ -26,8 +26,8 @@ jobs:
       - name: Prepare static site
         run: |
           mkdir -p _site
-          cp index.html style.css icon.svg manifest.webmanifest .nojekyll _site/
-          cp -r js _site/
+          cp index.html style.css icon.svg manifest.webmanifest sw.js .nojekyll _site/
+          cp -r js supabase _site/
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload artifact

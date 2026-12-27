@@ -255,7 +255,7 @@ export function validateAll(answers) {
 }
 
 export function isOnboardingComplete(state) {
-  return !!(state && state.version === 3 && state.onboarding?.complete && validateAll(state.onboarding.answers).ok);
+  return !!(state && (state.version === 3 || state.version === 4) && state.onboarding?.complete && validateAll(state.onboarding.answers).ok);
 }
 
 function providerEntry(answers, modeKey, role, nameKey, phoneKey, addressKey) {

@@ -2,6 +2,8 @@
 
 import { isEmergencyUtterance } from './emergency.js';
 import { answersToProfilePatch, emptyAnswers, sampleAnswers, validateAll } from './onboarding.js';
+import { isMedicalAdviceRequest, medicalRefusal } from './safety.js';
+import { buildEmailDraft } from './mail.js';
 
 export const STORAGE_KEY = 'elderly_bot_demo_v3';
 
@@ -349,8 +351,14 @@ export function dayOverviewText(state, now = new Date()) {
 export function createInitialState(now = new Date()) {
   const day = todayKey(now);
   return {
-    version: 3,
+    version: 4,
     view: 'onboarding',
+    demoPersona: false,
+    friends: [],
+    friendMessages: [],
+    familyMessages: [],
+    suggestion: null,
+    emailDraft: null,
     setupStep: 1,
     muted: false,
     volume: 0.9,
@@ -620,6 +628,12 @@ export function interpretUtterance(state, text, now = new Date()) {
     });
   }
 
+  if (isMedicalAdviceRequest(raw)) {
+    const reply = medicalRefusal(next, raw);
+    next.pending = null;
+    return conversation(next, { status: 'answered', assistantText: reply, subtitle: reply, scan: null });
+  }
+
   if (isEmergencyUtterance(raw)) {
     return {
       ...next,
@@ -641,6 +655,20 @@ export function interpretUtterance(state, text, now = new Date()) {
       assistantText: 'Zeg of druk Ja of Nee, alstublieft. Dan weet ik of ik het mag klaarzetten.',
       subtitle: 'Zeg of druk Ja of Nee, alstublieft. Dan weet ik of ik het mag klaarzetten.',
     });
+  }
+
+  if (n.includes('bericht') && (n.includes('familie') || n.includes('dochter') || n.includes(normalize(familyDisplayName(next))))) {
+    const text = raw.replace(/^.*?(bericht|zeg|schrijf)\s*(aan\s+\w+)?[:\s]*/i, '').trim() || raw;
+    const reply = `Zal ik dit bericht aan ${familyDisplayName(next)} zetten: “${text}”?`;
+    return {
+      ...conversation(next, { status: 'confirm', assistantText: reply, subtitle: reply }),
+      pending: { kind: 'family-message', text },
+    };
+  }
+
+  if (n.includes('vriend') || n.includes('vriendin')) {
+    const reply = `Uw vrienden staan in de demo. Berichten tussen vrienden blijven in deze browser, tenzij u daarna een e-mail klaarzet.`;
+    return conversation(next, { status: 'answered', assistantText: reply, subtitle: reply });
   }
 
   if (questionKey(raw, next) === 'family-visit') {
@@ -791,8 +819,83 @@ export function confirmPending(state, yes, now = new Date()) {
   next.pending = null;
 
   if (!yes) {
+    if (pending.kind === 'suggest-invite') {
+      const reply = `Goed, ${name}. Zal ik een taxi vragen om u op te halen en terug te brengen?`;
+      return {
+        ...conversation(next, { status: 'confirm', assistantText: reply, subtitle: reply }),
+        pending: { kind: 'suggest-taxi', eventId: pending.eventId },
+        suggestion: { step: 'taxi', eventId: pending.eventId },
+      };
+    }
+    if (pending.kind === 'suggest-taxi') {
+      const reply = `Goed, ${name}. Ik vraag geen taxi.`;
+      return { ...conversation(next, { status: 'answered', assistantText: reply, subtitle: reply }), suggestion: null };
+    }
     const reply = pending.kind === 'grocery-dup' ? `Goed, ${name}. Het lijstje blijft zoals het is.` : `Goed, ${name}. Ik zet niets klaar.`;
     return conversation(next, { status: 'answered', assistantText: reply, subtitle: reply, scan: next.conversation.scan });
+  }
+
+  if (pending.kind === 'family-message') {
+    next.familyMessages = [
+      ...(next.familyMessages || []),
+      { id: 'fm-' + now.getTime(), from: 'senior', text: pending.text, at: now.toISOString() },
+    ];
+    const draft = buildEmailDraft({
+      role: 'familie',
+      contactName: familyDisplayName(next),
+      subject: 'Bericht van ' + seniorDisplayName(next),
+      body: pending.text,
+    });
+    const reply = `Het bericht staat bij ${familyDisplayName(next)} in de demo. Zal ik ook een e-mail klaarzetten? Die is nog niet verzonden.`;
+    return {
+      ...conversation(next, { status: 'confirm', assistantText: reply, subtitle: reply }),
+      pending: { kind: 'prepare-email', draft },
+      emailDraft: draft,
+    };
+  }
+
+  if (pending.kind === 'prepare-email') {
+    const reply = `De e-mail is klaargezet, ${name}. Hij is nog niet verzonden. U bevestigt zelf in uw mailprogramma.`;
+    return {
+      ...conversation(next, { status: 'answered', assistantText: reply, subtitle: reply }),
+      emailDraft: pending.draft,
+      openEmailConfirm: true,
+    };
+  }
+
+  if (pending.kind === 'suggest-invite') {
+    const friend = (next.friends || []).find((f) => f.id === pending.friendId);
+    const draft = buildEmailDraft({
+      role: 'vriend',
+      contactName: friend?.name || 'vriend',
+      subject: 'Uitnodiging',
+      body: `${seniorDisplayName(next)} nodigt u uit voor koffie. Dit is een testdemo van Eldy.`,
+    });
+    const reply = `Ik heb de uitnodiging voor ${friend?.name || 'uw vriendin'} klaargezet. Nog niet verzonden. Zal ik een taxi vragen om u op te halen en terug te brengen?`;
+    return {
+      ...conversation(next, { status: 'confirm', assistantText: reply, subtitle: reply }),
+      pending: { kind: 'suggest-taxi', eventId: pending.eventId },
+      suggestion: { step: 'taxi', eventId: pending.eventId },
+      emailDraft: draft,
+      openEmailConfirm: true,
+    };
+  }
+
+  if (pending.kind === 'suggest-taxi') {
+    const taxi = (next.trusted || []).find((t) => t.role === 'taxi');
+    const draft = buildEmailDraft({
+      role: 'taxi',
+      contactName: taxi?.name || 'taxi',
+      subject: 'Ophalen en terugbrengen',
+      body: `Graag ${seniorDisplayName(next)} ophalen en terugbrengen voor de afspraak in de agenda. Testdemo Eldy.`,
+    });
+    const reply = `De taxivraag is klaargezet, ${name}. Nog niet verzonden.`;
+    return {
+      ...conversation(next, { status: 'answered', assistantText: reply, subtitle: reply }),
+      suggestion: null,
+      emailDraft: draft,
+      openEmailConfirm: true,
+    };
   }
 
   if (pending.kind === 'notify-family') {
@@ -908,6 +1011,39 @@ export function leefprofielSummary(state) {
     (p.diet || []).join(', ') || 'geen dieet',
     p.mobility || 'mobiliteit onbekend',
   ].filter(Boolean);
+}
+
+export function addFriend(state, { name, phone, email }, now = new Date()) {
+  const next = structuredClone(state);
+  next.friends = [
+    ...(next.friends || []),
+    { id: 'fr-' + now.getTime(), name: String(name || '').trim(), phone: String(phone || '').trim(), email: String(email || '').trim(), status: 'pending' },
+  ];
+  return next;
+}
+
+export function setFriendStatus(state, id, status) {
+  const next = structuredClone(state);
+  next.friends = (next.friends || []).map((f) => (f.id === id ? { ...f, status } : f));
+  return next;
+}
+
+export function removeFriend(state, id) {
+  const next = structuredClone(state);
+  next.friends = (next.friends || []).filter((f) => f.id !== id);
+  return next;
+}
+
+export function addFamilyMessage(state, from, text, now = new Date()) {
+  const next = structuredClone(state);
+  next.familyMessages = [...(next.familyMessages || []), { id: 'fm-' + now.getTime(), from, text: String(text || '').trim(), at: now.toISOString() }];
+  return next;
+}
+
+export function addFriendMessage(state, friendId, text, now = new Date()) {
+  const next = structuredClone(state);
+  next.friendMessages = [...(next.friendMessages || []), { id: 'frm-' + now.getTime(), friendId, from: 'senior', text: String(text || '').trim(), at: now.toISOString(), simulated: true }];
+  return next;
 }
 
 export function resetDemoState(now = new Date()) {

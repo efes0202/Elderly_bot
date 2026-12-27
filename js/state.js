@@ -1,5 +1,6 @@
 import { STORAGE_KEY, createInitialState, resetDemoState } from './engine.js';
 import { isOnboardingComplete } from './onboarding.js';
+import { ensureSocialState } from './demo.js';
 
 const LEGACY_KEYS = ['elderly_bot_demo_v1', 'elderly_bot_demo_v2'];
 
@@ -20,11 +21,12 @@ export function loadState() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return createInitialState();
     const parsed = JSON.parse(raw);
-    if (!parsed || parsed.version !== 3) return createInitialState();
-    if (parsed.onboarding?.complete && !isOnboardingComplete(parsed)) {
-      return { ...parsed, onboarding: { ...parsed.onboarding, complete: false }, view: 'onboarding' };
+    if (!parsed || (parsed.version !== 3 && parsed.version !== 4)) return createInitialState();
+    const migrated = ensureSocialState(parsed);
+    if (migrated.onboarding?.complete && !isOnboardingComplete(migrated)) {
+      return { ...migrated, onboarding: { ...migrated.onboarding, complete: false }, view: 'onboarding' };
     }
-    return parsed;
+    return migrated;
   } catch {
     return createInitialState();
   }

@@ -35,7 +35,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
 test('lege start: geen vooringevuld demoprofiel en vragenlijst is verplicht', () => {
   const state = createInitialState();
-  assert.equal(state.version, 3);
+  assert.equal(state.version, 4);
   assert.equal(state.onboarding.complete, false);
   assert.equal(state.profile.fullName, '');
   assert.equal(state.profile.greeting, '');
@@ -121,6 +121,45 @@ test('vergeetachtigheid: zelfde warme antwoord, familiesignaal volgt de schakela
   assert.equal(second.conversation.subtitle, answer);
   assert.equal(second.repeatedQuestions['family-visit'], 2);
   assert.ok(second.feed.some((f) => f.kind === 'geheugen'));
+});
+
+test('medisch advies wordt altijd geweigerd', () => {
+  const state = createCompletedState();
+  const dose = interpretUtterance(state, 'Hoeveel pillen moet ik nemen?');
+  assert.match(dose.conversation.subtitle, /geen medisch advies/);
+  assert.match(dose.conversation.subtitle, /huisarts|112/);
+  const urgent = interpretUtterance(state, 'Ik heb pijn op de borst');
+  assert.match(urgent.conversation.subtitle, /112/);
+  const reminder = interpretUtterance(state, 'Heb ik mijn pilletjes al genomen?');
+  assert.doesNotMatch(reminder.conversation.subtitle, /geen medisch advies/);
+});
+
+test('testdemo gebruikt overal het gekozen testadres en zet e-mail alleen klaar', async () => {
+  const { startDemoPersona } = await import('../../js/demo.js');
+  const { buildEmailDraft, TEST_INBOX } = await import('../../js/mail.js');
+  const state = startDemoPersona();
+  assert.equal(state.profile.fullName, 'Jeanne Vermeulen');
+  assert.ok(state.trusted.every((t) => t.email === TEST_INBOX));
+  assert.equal(state.contacts.family.email, TEST_INBOX);
+  assert.ok(state.friends.every((f) => f.email === TEST_INBOX));
+  assert.equal(state.calendar.length, 2);
+  const draft = buildEmailDraft({ role: 'huisarts', contactName: 'Dr. De Smet', subject: 'Afspraak', body: 'Test' });
+  assert.match(draft.subject, /^\[Eldy-test\] huisarts/);
+  assert.equal(draft.to, TEST_INBOX);
+  assert.equal(draft.preparedOnly, true);
+});
+
+test('zonder supabase blijft sync uitgeschakeld', async () => {
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: (key) => store.delete(key),
+  };
+  const { syncConfigured, pushState, pullState } = await import('../../js/sync.js');
+  assert.equal(syncConfigured(), false);
+  assert.equal((await pushState({ version: 4 })).skipped, true);
+  assert.equal((await pullState()).skipped, true);
 });
 
 test('112-veiligheid is hardcoded buiten de AI-engine', async () => {
