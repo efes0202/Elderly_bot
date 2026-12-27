@@ -224,11 +224,14 @@ body[data-view="senior"] #app,body[data-view="onboarding"] #app{overflow:hidden}
   .review-list div{grid-template-columns:1fr}
 }
 @media (max-height: 860px){
-  .speech-status{display:none}
-  .senior .speech-wrap{margin:2px 0 4px}
+  .speech-status{display:block;font-size:15px}
+  .senior .speech-wrap{margin:2px 0 4px;gap:4px}
   .subtitle-card{margin:8px 0;padding:14px 16px}
-  .choice-grid{gap:8px;margin:4px 0 8px}
-  .choice-tile{min-height:54px;font-size:18px}
+  .choice-grid{gap:6px;margin:2px 0 4px}
+  .choice-tile{min-height:48px;font-size:18px}
+  .senior .hello{font-size:24px}
+  .senior{padding-bottom:8px}
+  .sos-bar{padding-top:6px}
   .confirm-row,.med-prompt{margin-bottom:8px;padding:12px}
   .btn-ja,.btn-nee{min-height:50px}
 }

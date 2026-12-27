@@ -1099,9 +1099,10 @@ export function offerNextSuggestion(state, now = new Date(), prefix = '') {
     .sort((a, b) => new Date(a.at) - new Date(b.at));
   for (const event of events) {
     const friend = friendForEvent(state, event);
-    if (friend && !requestDone(state, event.id, 'invite')) {
+    const alreadyComing = friend && normalize(event.who || '').includes(normalize(friend.name).split(' ')[0]);
+    if (friend && !alreadyComing && !requestDone(state, event.id, 'invite')) {
       const first = String(friend.name || 'uw vriend').split(' ')[0];
-      const reply = `${prefix ? prefix + ' ' : ''}${formatWhen(event.at)} staat ${event.title} in uw agenda. Zal ik ${first} vragen of die komt?`;
+      const reply = `${prefix ? prefix + ' ' : ''}${formatWhen(event.at)} staat ${event.title} in uw agenda. Zal ik ${first} uitnodigen om mee te gaan?`;
       return {
         ...conversation(state, { status: 'confirm', assistantText: reply, subtitle: reply }),
         pending: { kind: 'suggest-invite', friendId: friend.id, eventId: event.id },

@@ -75,11 +75,10 @@ export function startDemoPersona(now = new Date()) {
       kind: 'huisarts',
     },
   ];
-  state.suggestion = { step: 'invite', eventId: 'cal-koffie' };
-  const greet = state.profile.greeting;
-  const hello = `Morgen om 14:00 komt Lea op de koffie. Zal ik Lea vragen of ze komt?`;
+  state.suggestion = { step: 'taxi', eventId: 'cal-koffie' };
+  const hello = 'Morgen om 14:00 komt Lea op de koffie. Zal ik een taxi regelen, heen en terug?';
   state.conversation = { status: 'suggest', userText: '', assistantText: hello, subtitle: hello, scan: null };
-  state.pending = { kind: 'suggest-invite', friendId: 'fr-lea', eventId: 'cal-koffie' };
+  state.pending = { kind: 'suggest-taxi', eventId: 'cal-koffie' };
   state.feed = [
     {
       id: 'demo-start',
