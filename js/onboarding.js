@@ -36,24 +36,30 @@ export function emptyAnswers() {
     gpName: '',
     gpPhone: '',
     gpAddress: '',
+    gpEmail: '',
     pharmacyMode: '',
     pharmacyName: '',
     pharmacyPhone: '',
     pharmacyAddress: '',
+    pharmacyEmail: '',
     familyName: '',
     familyRelation: '',
     familyPhone: '',
+    familyEmail: '',
     emergencyName: '',
     emergencyRelation: '',
     emergencyPhone: '',
+    emergencyEmail: '',
     hairdresserMode: '',
     hairdresserName: '',
     hairdresserPhone: '',
     hairdresserAddress: '',
+    hairdresserEmail: '',
     supermarketMode: '',
     supermarketName: '',
     supermarketPhone: '',
     supermarketAddress: '',
+    supermarketEmail: '',
     favoriteProducts: '',
     handymanMode: '',
     handymanName: '',
@@ -255,10 +261,10 @@ export function validateAll(answers) {
 }
 
 export function isOnboardingComplete(state) {
-  return !!(state && state.version === 3 && state.onboarding?.complete && validateAll(state.onboarding.answers).ok);
+  return !!(state && (state.version === 3 || state.version === 4 || state.version === 5) && state.onboarding?.complete && validateAll(state.onboarding.answers).ok);
 }
 
-function providerEntry(answers, modeKey, role, nameKey, phoneKey, addressKey) {
+function providerEntry(answers, modeKey, role, nameKey, phoneKey, addressKey, emailKey) {
   if (answers[modeKey] !== 'ja') return null;
   return {
     id: 't-' + role,
@@ -266,16 +272,17 @@ function providerEntry(answers, modeKey, role, nameKey, phoneKey, addressKey) {
     name: String(answers[nameKey] || '').trim(),
     phone: String(answers[phoneKey] || '').trim(),
     address: String(answers[addressKey] || '').trim(),
+    email: String(answers[emailKey] || '').trim(),
   };
 }
 
 export function answersToProfilePatch(answers) {
   const a = { ...emptyAnswers(), ...answers };
   const trusted = [
-    providerEntry(a, 'gpMode', 'huisarts', 'gpName', 'gpPhone', 'gpAddress'),
-    providerEntry(a, 'pharmacyMode', 'apotheek', 'pharmacyName', 'pharmacyPhone', 'pharmacyAddress'),
-    providerEntry(a, 'hairdresserMode', 'kapper', 'hairdresserName', 'hairdresserPhone', 'hairdresserAddress'),
-    providerEntry(a, 'supermarketMode', 'supermarkt', 'supermarketName', 'supermarketPhone', 'supermarketAddress'),
+    providerEntry(a, 'gpMode', 'huisarts', 'gpName', 'gpPhone', 'gpAddress', 'gpEmail'),
+    providerEntry(a, 'pharmacyMode', 'apotheek', 'pharmacyName', 'pharmacyPhone', 'pharmacyAddress', 'pharmacyEmail'),
+    providerEntry(a, 'hairdresserMode', 'kapper', 'hairdresserName', 'hairdresserPhone', 'hairdresserAddress', 'hairdresserEmail'),
+    providerEntry(a, 'supermarketMode', 'supermarkt', 'supermarketName', 'supermarketPhone', 'supermarketAddress', 'supermarketEmail'),
     providerEntry(a, 'handymanMode', 'klusjesman', 'handymanName', 'handymanPhone', 'handymanAddress'),
     providerEntry(a, 'neighborMode', 'buur', 'neighborName', 'neighborPhone', 'neighborAddress'),
   ].filter(Boolean);
@@ -338,16 +345,19 @@ export function answersToProfilePatch(answers) {
         name: a.familyName.trim(),
         relation: a.familyRelation.trim(),
         phone: a.familyPhone.trim(),
+        email: String(a.familyEmail || '').trim(),
       },
       daughter: {
         name: a.familyName.trim(),
         relation: a.familyRelation.trim(),
         phone: a.familyPhone.trim(),
+        email: String(a.familyEmail || '').trim(),
       },
       emergency: {
         name: a.emergencyName.trim(),
         relation: a.emergencyRelation.trim(),
         phone: a.emergencyPhone.trim(),
+        email: String(a.emergencyEmail || '').trim(),
       },
     },
     calmSpeech: a.speechRate === 'rustig' || a.hearing === 'slechthorend',
@@ -385,16 +395,20 @@ export function profileToAnswers(state) {
     gpName: byRole('huisarts')?.name || '',
     gpPhone: byRole('huisarts')?.phone || '',
     gpAddress: byRole('huisarts')?.address || '',
+    gpEmail: byRole('huisarts')?.email || '',
     pharmacyMode: mode('apotheek'),
     pharmacyName: byRole('apotheek')?.name || '',
     pharmacyPhone: byRole('apotheek')?.phone || '',
     pharmacyAddress: byRole('apotheek')?.address || '',
+    pharmacyEmail: byRole('apotheek')?.email || '',
     familyName: fam.name || '',
     familyRelation: fam.relation || '',
     familyPhone: fam.phone || '',
+    familyEmail: fam.email || '',
     emergencyName: em.name || '',
     emergencyRelation: em.relation || '',
     emergencyPhone: em.phone || '',
+    emergencyEmail: em.email || '',
     hairdresserMode: mode('kapper'),
     hairdresserName: byRole('kapper')?.name || '',
     hairdresserPhone: byRole('kapper')?.phone || '',

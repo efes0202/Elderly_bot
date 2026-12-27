@@ -1,10 +1,10 @@
 {
-  "name": "Elderly Bot demo",
-  "short_name": "Elderly Bot",
+  "name": "Eldy",
+  "short_name": "Eldy",
   "lang": "nl-BE",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#FAF8F5",
-  "theme_color": "#FAF8F5",
+  "theme_color": "#1F5E4B",
   "icons": [{ "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml" }]
 }

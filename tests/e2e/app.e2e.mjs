@@ -160,7 +160,10 @@ try {
   ok(await evaluate('document.body.innerText.includes("alleen in deze browser")'), 'privacyzin');
   ok(await evaluate('document.querySelector("input[name=fullName]")?.value === ""'), 'geen vooringevulde naam');
   ok(await evaluate('![...document.querySelectorAll("input[type=radio]")].some(i => i.checked)'), 'geen voorselectie');
-  await shot('01_onboarding_start.png');
+  ok(await evaluate('!!document.getElementById("startDemoPersona")'), 'testdemo-knop');
+  ok(await evaluate('document.body.innerText.includes("Welkom bij Eldy")'), 'Eldy-merk');
+  await shot('01_eldy_start.png');
+  await shot('01_eldy_start_of_demo.png');
 
   await next();
   ok(await evaluate('!!document.getElementById("formErrors")'), 'validatie blokkeert lege stap');
@@ -311,6 +314,66 @@ try {
   await evaluate('document.getElementById("resetBtn").click()');
   await sleep(80);
   ok(await evaluate('!!document.getElementById("confirmReset")'), 'reset vraagt bevestiging');
+  await evaluate('document.querySelector("[data-close-reset]").click()');
+
+  await setViewport(1280, 1024, false);
+  await evaluate('localStorage.clear()');
+  await goto(BASE);
+  await evaluate('document.getElementById("startDemoPersona").click()');
+  await sleep(200);
+  ok(await evaluate('document.querySelector(".hello")?.innerText.includes("mevrouw Vermeulen")'), 'testdemo start zonder vragenlijst');
+  ok(await evaluate('document.getElementById("subtitle")?.innerText.includes("Lea")'), 'agenda-voorstel');
+  ok(await evaluate('!!document.getElementById("btnJa") && !!document.getElementById("typeFallback")'), 'één vraag en typveld');
+  await shot('02_eldy_senior.png');
+  await shot('02_eldy_oudere_spraak.png');
+
+  await evaluate(`
+    const input = document.getElementById('typeFallback');
+    input.value = 'Hoeveel pillen moet ik nemen?';
+    document.getElementById('typeForm').requestSubmit();
+  `);
+  await sleep(150);
+  ok(await evaluate('document.getElementById("subtitle").innerText.includes("geen medisch advies")'), 'medisch advies geweigerd');
+
+  await evaluate('document.getElementById("friendsBtn").click()');
+  await sleep(100);
+  ok(await evaluate('document.getElementById("friendsPanel")?.innerText.includes("Lea Peeters")'), 'vriendenlijst');
+  await evaluate('document.querySelector("[data-accept-friend]").click()');
+  await sleep(80);
+  ok(await evaluate('document.getElementById("friendsPanel")?.innerText.includes("Marc Willems")'), 'vriend aanvaard');
+  await evaluate('document.getElementById("homeBtn").click()');
+  await sleep(80);
+  await evaluate('document.getElementById("friendsBtn").click()');
+  await sleep(80);
+  await evaluate('document.querySelector("[data-invite-friend]")?.click()');
+  await sleep(80);
+  ok(await evaluate('document.getElementById("mailTitle")?.innerText.includes("klaarzetten")'), 'vrienduitnodiging vraagt bevestiging');
+  await shot('04_eldy_vrienden_en_email.png');
+  await evaluate('document.querySelector("[data-close-mail]").click()');
+  await sleep(60);
+
+  await evaluate('document.querySelector("[data-view=family]").click()');
+  await sleep(120);
+  await evaluate(`
+    const reply = document.querySelector('#familyReplyForm input[name=reply]');
+    reply.value = 'Ik bel je vanavond.';
+    document.getElementById('familyReplyForm').requestSubmit();
+  `);
+  await sleep(100);
+  ok(await evaluate('document.getElementById("familyChat")?.innerText.includes("Ik bel je vanavond.")'), 'familiebericht');
+  await evaluate('document.getElementById("familyEmailBtn").click()');
+  await sleep(80);
+  ok(await evaluate('document.getElementById("mailTitle")?.innerText.includes("klaarzetten")'), 'e-mail vraagt bevestiging');
+  ok(await evaluate('document.body.innerText.includes("Nog niet verzonden") || document.body.innerText.includes("nog niet")'), 'niet als verzonden gemeld');
+  await evaluate('document.querySelector("[data-close-mail]").click()');
+  await shot('03_eldy_familie.png');
+  await shot('03_eldy_familie_en_berichten.png');
+
+  await setViewport(390, 844, true);
+  await evaluate('document.querySelector("[data-view=senior]").click()');
+  await sleep(100);
+  ok(await evaluate('!!document.getElementById("speechBtn") && !!document.getElementById("sosBtn")'), 'mobiele senior');
+  await shot('04_eldy_mobiel.png');
 
   ok(errors.length === 0, 'geen consolefouten (' + errors.join(' | ') + ')');
 } catch (err) {

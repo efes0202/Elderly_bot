@@ -1,6 +1,6 @@
-# Elderly Bot
+# Eldy
 
-Rustige spraakassistent voor ouderen. De demo start met een verplichte vragenlijst. Pas als alle toepasselijke vragen zijn beantwoord, openen de schermen Oudere, Familie en Profiel.
+Rustige hulp voor ouderen. De repository blijft `Elderly_bot`. De demo start met een verplichte vragenlijst. Pas als alle toepasselijke vragen zijn beantwoord, openen de schermen Oudere, Familie en Profiel.
 
 > **Demo / Simulatie (geen echte AI-tokens).** Gegevens blijven alleen in deze browser. Gebruik bij voorkeur fictieve gegevens.
 
@@ -22,6 +22,15 @@ python3 -m http.server 8765
 node --test tests/unit/engine.test.mjs
 node tests/e2e/app.e2e.mjs
 ```
+
+## Supabase, pas na de lokale versie
+
+Eldy werkt zonder Supabase. Gegevens blijven dan in de browser.
+
+1. Open de Supabase SQL Editor.
+2. Plak de volledige inhoud van `supabase/eldy_schema.sql` en voer die uit. Het bestand is idempotent en maakt alleen objecten met het voorvoegsel `eldy_`.
+3. Vul de Project URL en de anon key of de nieuwe publishable key één keer in `js/config.js`. Gebruik nooit de service role key.
+4. Familie en vrienden openen daarna hun eigen link. Die link kan worden ingetrokken. Een tweede toestel hoeft de databasegegevens niet opnieuw in te vullen.
 
 ## GitHub Pages
 

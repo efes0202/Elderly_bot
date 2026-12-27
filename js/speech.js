@@ -65,7 +65,7 @@ export function startListening({ onresult, onerror, onend } = {}) {
       const said = ev.results?.[0]?.[0]?.transcript || '';
       if (onresult) onresult(said);
     };
-    rec.onerror = (ev) => onerror && onerror(ev);
+    rec.onerror = (ev) => onerror && onerror(ev?.error || ev);
     rec.onend = () => onend && onend();
     rec.start();
     return rec;

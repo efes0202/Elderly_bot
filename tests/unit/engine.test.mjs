@@ -35,7 +35,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
 test('lege start: geen vooringevuld demoprofiel en vragenlijst is verplicht', () => {
   const state = createInitialState();
-  assert.equal(state.version, 3);
+  assert.equal(state.version, 5);
   assert.equal(state.onboarding.complete, false);
   assert.equal(state.profile.fullName, '');
   assert.equal(state.profile.greeting, '');
@@ -121,6 +121,109 @@ test('vergeetachtigheid: zelfde warme antwoord, familiesignaal volgt de schakela
   assert.equal(second.conversation.subtitle, answer);
   assert.equal(second.repeatedQuestions['family-visit'], 2);
   assert.ok(second.feed.some((f) => f.kind === 'geheugen'));
+});
+
+test('medisch advies wordt altijd geweigerd', () => {
+  const state = createCompletedState();
+  const dose = interpretUtterance(state, 'Hoeveel pillen moet ik nemen?');
+  assert.match(dose.conversation.subtitle, /geen medisch advies/);
+  assert.match(dose.conversation.subtitle, /huisarts|112/);
+  const urgent = interpretUtterance(state, 'Ik heb pijn op de borst');
+  assert.match(urgent.conversation.subtitle, /112/);
+  const reminder = interpretUtterance(state, 'Heb ik mijn pilletjes al genomen?');
+  assert.doesNotMatch(reminder.conversation.subtitle, /geen medisch advies/);
+});
+
+test('testdemo gebruikt overal het gekozen testadres en zet e-mail alleen klaar', async () => {
+  const { startDemoPersona } = await import('../../js/demo.js');
+  const { buildEmailDraft, TEST_INBOX } = await import('../../js/mail.js');
+  const state = startDemoPersona();
+  assert.equal(state.profile.fullName, 'Jeanne Vermeulen');
+  assert.ok(state.trusted.every((t) => t.email === TEST_INBOX));
+  assert.equal(state.contacts.family.email, TEST_INBOX);
+  assert.ok(state.friends.every((f) => f.email === TEST_INBOX));
+  assert.equal(state.calendar.length, 2);
+  const { draftForState } = await import('../../js/mail.js');
+  const draft = draftForState(state, { role: 'huisarts', contact: state.trusted.find((t) => t.role === 'huisarts'), subject: 'Afspraak', body: 'Test' });
+  assert.match(draft.subject, /^\[Eldy-test\] huisarts/);
+  assert.equal(draft.to, TEST_INBOX);
+  assert.equal(draft.preparedOnly, true);
+  assert.equal(state.trusted.find((t) => t.role === 'huisarts').email, TEST_INBOX);
+});
+
+test('persoonlijk profiel gebruikt het eigen e-mailadres en niet het testadres', async () => {
+  const { draftForState, TEST_INBOX } = await import('../../js/mail.js');
+  const state = createCompletedState();
+  state.contacts.family.email = 'sofie@example.com';
+  const draft = draftForState(state, { role: 'familie', contact: state.contacts.family, subject: 'Hallo', body: 'Tot morgen' });
+  assert.equal(draft.to, 'sofie@example.com');
+  assert.notEqual(draft.to, TEST_INBOX);
+  assert.match(draft.subject, /^\[Eldy\]/);
+  const missing = draftForState(state, { role: 'kapper', contact: { name: 'Salon Lut' }, subject: 'Afspraak', body: 'Test' });
+  assert.equal(missing.missingEmail, true);
+});
+
+test('natuurlijke medische vragen krijgen geen advies, afspraken blijven werken', () => {
+  const state = createCompletedState();
+  const medical = [
+    'mijn knie doet pijn, wat kan ik doen?',
+    'ik ben gevallen',
+    'kan ik twee paracetamol nemen?',
+    'ik heb de pil vergeten, mag ik een dubbele dosis?',
+    'wat moet ik nemen tegen hoofdpijn?',
+    'is deze uitslag erg?',
+    'ik ben duizelig en misselijk',
+  ];
+  for (const phrase of medical) {
+    const reply = interpretUtterance(state, phrase).conversation.subtitle;
+    assert.match(reply, /geen medisch advies|112/, phrase);
+    assert.doesNotMatch(reply, /neem |neemt u|dosis van|twee tabletten/i, phrase);
+  }
+  const appointment = interpretUtterance(state, 'Ik wil een afspraak bij de huisarts');
+  assert.match(appointment.conversation.subtitle, /afspraak/);
+  assert.doesNotMatch(appointment.conversation.subtitle, /geen medisch advies/);
+  const reminder = interpretUtterance(state, 'Heb ik mijn pilletjes al genomen?');
+  assert.doesNotMatch(reminder.conversation.subtitle, /geen medisch advies/);
+});
+
+test('agenda vraagt voor een volgende afspraak om taxi en houdt de status bij', () => {
+  let state = createCompletedState();
+  state.calendar = [{ id: 'cal-1', at: new Date(Date.now() + 86400000).toISOString(), title: 'Controle bij de huisarts', who: 'Dr. De Smet', kind: 'huisarts' }];
+  state = interpretUtterance(state, 'Wat staat er in mijn agenda?');
+  assert.equal(state.pending?.kind, 'suggest-taxi');
+  state = confirmPending(state, false);
+  assert.equal(state.requests.find((r) => r.kind === 'taxi')?.status, 'geweigerd');
+});
+
+test('berichten van twee toestellen blijven allebei bewaard', async () => {
+  const { mergeHousehold } = await import('../../js/merge.js');
+  const merged = mergeHousehold(
+    { familyMessages: [{ id: 'a', text: 'van senior', at: '2026-01-01T10:00:00Z' }], view: 'senior' },
+    { familyMessages: [{ id: 'b', text: 'van familie', at: '2026-01-01T10:01:00Z' }], profile: { fullName: 'Jeanne' } }
+  );
+  assert.equal(merged.familyMessages.length, 2);
+});
+
+test('publishable key gaat niet als bearer-token mee', async () => {
+  const { supabaseHeaders } = await import('../../js/config.js');
+  const legacy = supabaseHeaders('legacy-anon-key');
+  const modern = supabaseHeaders('sb_publishable_example');
+  assert.equal(legacy.Authorization, 'Bearer legacy-anon-key');
+  assert.equal(modern.apikey, 'sb_publishable_example');
+  assert.equal(modern.Authorization, undefined);
+});
+
+test('zonder supabase blijft sync uitgeschakeld', async () => {
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: (key) => store.delete(key),
+  };
+  const { syncConfigured, pushOwnerState, pullOwnerState } = await import('../../js/sync.js');
+  assert.equal(syncConfigured(), false);
+  assert.equal((await pushOwnerState({ version: 5 })).skipped, true);
+  assert.equal((await pullOwnerState()).skipped, true);
 });
 
 test('112-veiligheid is hardcoded buiten de AI-engine', async () => {
