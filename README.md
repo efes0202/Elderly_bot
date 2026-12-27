@@ -1,18 +1,14 @@
 # Elderly Bot
 
-Rustige spraakassistent voor ouderen, met familieportaal en een uitgebreide setup aan huis. De interface is bewust minimalistisch: één topbalk, grote onderschriften, en een rode noodknop buiten de AI.
+Rustige spraakassistent voor ouderen. De demo start met een verplichte vragenlijst. Pas als alle toepasselijke vragen zijn beantwoord, openen de schermen Oudere, Familie en Profiel.
 
-> **Demo / Simulatie (geen echte AI-tokens).** Fictieve gegevens uit Berchem/Antwerpen: *mevrouw Maria Peeters*, 81; dochter *Sofie Peeters*; *Salon Lut*; *Dr. De Smet*; *Apotheek Groenplaats*; *Colruyt Collect&Go Berchem*.
+> **Demo / Simulatie (geen echte AI-tokens).** Gegevens blijven alleen in deze browser. Gebruik bij voorkeur fictieve gegevens.
 
 **Geen erkend personenalarm.** De rode knop **Noodgeval · Bel 112** staat volledig buiten de AI.
 
-## Drie weergaven
+## Vragenlijst en profiel
 
-1. **Oudere** — spraakknop, onderschrift, Ja/Nee, pilletjesherinnering, noodknop.
-2. **Familie** — medicatie vandaag, 1-klik goedkeuring, dagelijkse tijdlijn, gedeelde agenda.
-3. **Setup** — 6 stappen: persoon & zintuigen, pilletjes, geheugen, dagritme, vertrouwde personen, familie & AI-grenzen. Bewaren stuurt de andere schermen meteen.
-
-Toestand blijft in `localStorage`. Reset via het ↺-icoon.
+De intake vraagt onder meer naar aanspreking, stem, gehoor, zicht, medicatie, geheugen, huisarts, familie, kapper, dagritme, dieet, budget en wat familie mag zien. Voorwaardelijke vragen slaan details over. “Niet van toepassing” telt als antwoord. Voortgang wordt automatisch bewaard. Na afronden blijft het profiel bewaard en is het later aan te passen.
 
 ## Lokaal openen
 

@@ -1,8 +1,9 @@
 /** Deterministische demo-engine — geen AI-tokens, geen netwerk. */
 
 import { isEmergencyUtterance } from './emergency.js';
+import { answersToProfilePatch, emptyAnswers, sampleAnswers, validateAll } from './onboarding.js';
 
-export const STORAGE_KEY = 'elderly_bot_demo_v2';
+export const STORAGE_KEY = 'elderly_bot_demo_v3';
 
 export const GROCERY_CATALOG = [
   { keys: ['brood'], label: 'Brood', price: 2.4 },
@@ -115,7 +116,15 @@ export function atBrussels(daysFromToday, hour, minute, now = new Date()) {
 }
 
 export function greetingName(state) {
-  return state?.profile?.greeting || 'mevrouw Peeters';
+  return state?.profile?.greeting || state?.profile?.fullName || 'u';
+}
+
+export function familyDisplayName(state) {
+  return state?.contacts?.family?.name || state?.contacts?.daughter?.name || state?.profile?.digestRecipient || 'uw familielid';
+}
+
+export function seniorDisplayName(state) {
+  return state?.profile?.fullName || greetingName(state);
 }
 
 export function trustedByRole(state, role) {
@@ -178,28 +187,43 @@ export function needsFamilyApproval(amount, threshold, isNewProvider = false) {
   return Number(amount) > Number(threshold);
 }
 
-export function sofieVisit(state) {
+export function familyVisit(state) {
+  const fam = normalize(familyDisplayName(state));
   const visits = (state.calendar || [])
-    .filter((e) => /sofie/i.test(e.title) || /sofie/i.test(e.who || ''))
+    .filter((e) => {
+      const blob = normalize(`${e.title} ${e.who || ''}`);
+      return e.kind === 'bezoek' || (fam && blob.includes(fam)) || blob.includes('langs');
+    })
     .sort((a, b) => new Date(a.at) - new Date(b.at));
   const upcoming = visits.find((e) => new Date(e.at).getTime() >= Date.now() - 60 * 60 * 1000) || visits[0];
   return upcoming || null;
 }
 
-export function sofieVisitAnswer(state) {
-  const name = greetingName(state);
-  const visit = sofieVisit(state);
-  if (!visit) {
-    return `Ik zie nog geen bezoek van Sofie in de agenda, ${name}.`;
-  }
-  const when = formatWhen(visit.at);
-  return `Sofie komt ${when} langs, ${name}.`;
+export function sofieVisit(state) {
+  return familyVisit(state);
 }
 
-export function questionKey(text) {
+export function familyVisitAnswer(state) {
+  const name = greetingName(state);
+  const fam = familyDisplayName(state);
+  const visit = familyVisit(state);
+  if (!visit) {
+    return `Ik zie nog geen bezoek van ${fam} in de agenda, ${name}.`;
+  }
+  const when = formatWhen(visit.at);
+  return `${fam} komt ${when} langs, ${name}.`;
+}
+
+export function sofieVisitAnswer(state) {
+  return familyVisitAnswer(state);
+}
+
+export function questionKey(text, state) {
   const n = normalize(text);
-  if (n.includes('sofie') && (n.includes('wanneer') || n.includes('langs') || n.includes('komt'))) {
-    return 'sofie-visit';
+  const fam = normalize(familyDisplayName(state || {}));
+  const asksVisit = n.includes('wanneer') || n.includes('langs') || n.includes('komt');
+  if (asksVisit && (n.includes('familie') || (fam && fam !== 'uw familielid' && n.includes(fam)) || n.includes('sofie'))) {
+    return 'family-visit';
   }
   return n;
 }
@@ -254,13 +278,21 @@ export function medicationStatus(state, now = new Date()) {
   }));
 }
 
+export function pendingDueMeds(state, now = new Date()) {
+  const pending = medicationStatus(state, now).filter((m) => m.status !== 'taken');
+  if (!pending.length) return [];
+  const times = [...new Set(pending.map((m) => m.time).filter(Boolean))].sort();
+  const first = times[0];
+  return pending.filter((m) => m.time === first);
+}
+
 export function pendingMorningMeds(state, now = new Date()) {
-  return medicationStatus(state, now).filter((m) => m.time === '08:00' && m.status !== 'taken');
+  return pendingDueMeds(state, now);
 }
 
 export function medicationPrompt(state, now = new Date()) {
   if (!state.profile?.takesMedication || state.profile?.medReminderOn === false) return null;
-  const pending = pendingMorningMeds(state, now);
+  const pending = pendingDueMeds(state, now);
   if (!pending.length) return null;
   const names = pending.map((m) => m.name.replace(/\s*\(.*\)\s*/, '')).join(' & ');
   const time = pending[0].time;
@@ -276,7 +308,7 @@ export function confirmMedication(state, taken, now = new Date()) {
   const day = todayKey(now);
   next.medLog = { ...(next.medLog || {}) };
   next.medLog[day] = { ...(next.medLog[day] || {}) };
-  const pending = pendingMorningMeds(next, now);
+  const pending = pendingDueMeds(next, now);
   for (const m of pending) {
     next.medLog[day][m.id] = taken ? 'taken' : 'snoozed';
   }
@@ -316,122 +348,129 @@ export function dayOverviewText(state, now = new Date()) {
 
 export function createInitialState(now = new Date()) {
   const day = todayKey(now);
-  const sofieAt = atBrussels(1, 14, 0, now);
-  const medAt = atBrussels(0, 8, 0, now);
-  const gpAt = atBrussels(4, 10, 30, now);
   return {
-    version: 2,
-    view: 'senior',
+    version: 3,
+    view: 'onboarding',
     setupStep: 1,
     muted: false,
     volume: 0.9,
     calmSpeech: true,
-    profile: {
-      fullName: 'Maria Peeters',
-      greeting: 'mevrouw Peeters',
-      age: 81,
-      city: 'Berchem, Antwerpen',
-      address: 'Gitschotellei 12, 2600 Berchem',
-      tone: 'warm',
-      hearing: 'slechthorend',
-      vision: 'normaal',
-      takesMedication: true,
-      medReminderOn: true,
-      notifyFamilyIfUnconfirmed: true,
-      forgetfulness: 'licht',
-      antiDuplicate: true,
-      dayOverviewRepeat: true,
-      familySignalRepeats: true,
-      wakeTime: '07:30',
-      napStart: '13:30',
-      napEnd: '15:00',
-      sleepTime: '22:00',
-      hobbies: 'tuinieren en kruiswoordraadsels',
-      diet: ['zoutarm'],
-      allergies: '',
-      mobility: 'rollator',
-      homeNotes: 'Geef extra tijd om de deur open te doen.',
-      favoriteProducts: 'brood, halfvolle melk, aardbeien',
-      speechRate: 'rustig',
-      approvalThreshold: 40,
-      monthlyBudget: 250,
-      medicationReminderTime: '08:00',
-      appointmentReminderTime: '09:00',
-      digestRecipient: 'Sofie Peeters',
-      approver: 'Sofie Peeters',
-      linked: true,
+    onboarding: {
+      complete: false,
+      editing: false,
+      step: 0,
+      answers: emptyAnswers(),
     },
-    medications: defaultMedications(),
+    profile: {
+      fullName: '',
+      greeting: '',
+      age: '',
+      city: '',
+      address: '',
+      tone: '',
+      hearing: '',
+      vision: '',
+      takesMedication: false,
+      medReminderOn: false,
+      notifyFamilyIfUnconfirmed: false,
+      forgetfulness: '',
+      antiDuplicate: true,
+      dayOverviewRepeat: false,
+      familySignalRepeats: true,
+      wakeTime: '',
+      napStart: '',
+      napEnd: '',
+      sleepTime: '',
+      hobbies: '',
+      diet: [],
+      allergies: '',
+      mobility: '',
+      homeNotes: '',
+      favoriteProducts: '',
+      speechRate: '',
+      approvalThreshold: 40,
+      monthlyBudget: 0,
+      medicationReminderTime: '',
+      appointmentReminderTime: '',
+      digestRecipient: '',
+      approver: '',
+      familySeesMeds: true,
+      familySeesAgenda: true,
+      familySeesSpending: true,
+      familySeesMemory: true,
+      linked: false,
+    },
+    medications: [],
     medLog: { [day]: {} },
     medSnoozeUntil: null,
-    trusted: [
-      { id: 't-kapper', role: 'kapper', name: 'Salon Lut', address: 'Driekoningenstraat 8, 2600 Berchem', phone: '03 000 00 01' },
-      { id: 't-huisarts', role: 'huisarts', name: 'Dr. De Smet', address: 'Statiestraat 21, 2600 Berchem', phone: '03 000 00 02' },
-      { id: 't-apotheek', role: 'apotheek', name: 'Apotheek Groenplaats', address: 'Groenplaats 4, 2000 Antwerpen', phone: '03 000 00 03' },
-      { id: 't-markt', role: 'supermarkt', name: 'Colruyt Collect&Go Berchem', address: 'Fruithoflaan 15, 2600 Berchem', phone: '03 000 00 04' },
-      { id: 't-klus', role: 'klusjesman', name: 'Klusjesman Marc', address: 'Berchem', phone: '03 000 00 05' },
-      { id: 't-buur', role: 'buur', name: 'Rita Vermeulen', address: 'Berchem', phone: '0470 00 00 02' },
-    ],
+    trusted: [],
     contacts: {
-      daughter: { name: 'Sofie Peeters', relation: 'dochter', phone: '0470 00 00 01', address: 'Antwerpen', getsDigest: true, canApprove: true },
-      emergency: { name: 'Buurvrouw Rita Vermeulen', relation: 'vast noodcontact', phone: '0470 00 00 02', address: 'Berchem' },
+      family: { name: '', relation: '', phone: '' },
+      daughter: { name: '', relation: '', phone: '' },
+      emergency: { name: '', relation: '', phone: '' },
     },
     groceries: [],
     groceryDay: day,
-    calendar: [
-      { id: 'cal-med', at: medAt, title: 'Medicatie innemen', who: 'Herinnering', kind: 'medicatie' },
-      { id: 'cal-sofie', at: sofieAt, title: 'Sofie komt langs', who: 'Sofie Peeters', kind: 'bezoek' },
-      { id: 'cal-gp', at: gpAt, title: 'Controle bij Dr. De Smet', who: 'Dr. De Smet', kind: 'huisarts' },
-    ],
-    feed: [
-      {
-        id: 'seed-checkin',
-        at: atBrussels(0, 8, 5, now),
-        kind: 'checkin',
-        title: 'Ochtendcheck-in',
-        detail: 'Maria heeft de medicatieherinnering van 08:00 gezien. Alles rustig.',
-      },
-      {
-        id: 'seed-remind',
-        at: atBrussels(0, 9, 0, now),
-        kind: 'herinnering',
-        title: 'Herinnering afspraken',
-        detail: 'Vandaag geen externe afspraak. Morgen komt Sofie langs om 14:00.',
-      },
-    ],
-    pendingApprovals: [
-      {
-        id: 'appr-groc-64',
-        type: 'boodschappen',
-        title: 'Grote boodschappenmand Collect&Go Berchem',
-        amount: 64,
-        reason: 'Boven de goedkeuringsdrempel van € 40',
-        status: 'pending',
-        isNewProvider: false,
-        items: LARGE_BASKET_LABELS.map((label) => catalogItem(label)),
-      },
-      {
-        id: 'appr-loodgieter',
-        type: 'klus',
-        title: 'Aanvraag nieuwe loodgieter (niet de vaste klusjesman)',
-        amount: 85,
-        reason: 'Nieuwe aanbieder — altijd goedkeuring van familie nodig',
-        status: 'pending',
-        isNewProvider: true,
-      },
-    ],
-    monthSpent: 86.4,
+    calendar: [],
+    feed: [],
+    pendingApprovals: [],
+    monthSpent: 0,
     pending: null,
     conversation: {
       status: 'idle',
       userText: '',
-      assistantText: 'Goeiedag, mevrouw Peeters. Druk op de knop en zeg wat ik voor u kan doen.',
-      subtitle: 'Goeiedag, mevrouw Peeters. Druk op de knop en zeg wat ik voor u kan doen.',
+      assistantText: '',
+      subtitle: '',
       scan: null,
     },
     lastEmergencyAt: null,
     repeatedQuestions: {},
   };
+}
+
+export function applyOnboardingAnswers(state, answers, { complete = false, now = new Date() } = {}) {
+  const next = structuredClone(state);
+  next.onboarding = {
+    complete: !!complete,
+    editing: complete ? false : !!state.onboarding?.editing,
+    step: state.onboarding?.step || 0,
+    answers: structuredClone(answers),
+  };
+  if (!complete) return next;
+  const check = validateAll(answers);
+  if (!check.ok) return next;
+  const patch = answersToProfilePatch(answers);
+  const applied = applyLeefprofiel(next, patch);
+  applied.onboarding = { complete: true, editing: false, step: 0, answers: structuredClone(answers) };
+  applied.view = 'senior';
+  applied.calendar = [];
+  applied.feed = [
+    {
+      id: 'profile-ready',
+      at: now.toISOString(),
+      kind: 'checkin',
+      title: 'Profiel bewaard',
+      detail: `Het leefprofiel van ${patch.profile.fullName} is opgeslagen in deze browser.`,
+    },
+  ];
+  applied.pendingApprovals = [];
+  applied.monthSpent = 0;
+  applied.groceries = [];
+  applied.medications = patch.medications;
+  applied.medLog = { [todayKey(now)]: {} };
+  applied.repeatedQuestions = {};
+  applied.pending = null;
+  const greet = greetingName(applied);
+  const hello =
+    applied.profile.tone === 'kort'
+      ? `Goeiedag, ${greet}.`
+      : `Goeiedag, ${greet}. Druk op de knop en zeg wat ik voor u kan doen.`;
+  applied.conversation = { status: 'idle', userText: '', assistantText: hello, subtitle: hello, scan: null };
+  return applied;
+}
+
+export function createCompletedState(now = new Date(), answers = sampleAnswers()) {
+  return applyOnboardingAnswers(createInitialState(now), answers, { complete: true, now });
 }
 
 export function applyLeefprofiel(state, patch) {
@@ -506,7 +545,7 @@ export function upsertCalendarEvent(state, event, now = new Date()) {
     {
       kind: 'agenda',
       title: 'Gedeelde agenda bijgewerkt',
-      detail: `${event.title} — zichtbaar voor Maria en de spraakassistent.`,
+      detail: `${event.title} — zichtbaar voor ${seniorDisplayName(next)} en de spraakassistent.`,
     },
     now
   );
@@ -564,7 +603,7 @@ export function startScenario(state, scenarioId, now = new Date()) {
   }
   if (scenarioId === 'planning') return interpretUtterance(state, 'Wat staat er vandaag op mijn planning?', now);
   if (scenarioId === 'pilletjes' || scenarioId === 'medicatie') return interpretUtterance(state, 'Heb ik mijn pilletjes al genomen?', now);
-  if (scenarioId === 'vergeten') return interpretUtterance(state, 'Wanneer komt Sofie langs?', now);
+  if (scenarioId === 'vergeten') return interpretUtterance(state, `Wanneer komt ${familyDisplayName(state)} langs?`, now);
   return state;
 }
 
@@ -604,9 +643,9 @@ export function interpretUtterance(state, text, now = new Date()) {
     });
   }
 
-  if (questionKey(raw) === 'sofie-visit' || (n.includes('sofie') && n.includes('wanneer'))) {
-    const answered = sofieVisitAnswer(next);
-    const rec = recordRepeatedQuestion(next, 'sofie-visit', now);
+  if (questionKey(raw, next) === 'family-visit') {
+    const answered = familyVisitAnswer(next);
+    const rec = recordRepeatedQuestion(next, 'family-visit', now);
     return conversation(rec.state, { status: 'answered', assistantText: answered, subtitle: answered, scan: null });
   }
 
@@ -636,7 +675,7 @@ export function interpretUtterance(state, text, now = new Date()) {
   ) {
     const reply =
       `Dit is phishing, ${greetingName(next)}. Een echt pakjesbedrijf vraagt u nooit via sms om € 2,95 te betalen. ` +
-      `Klik niet op de link. U bent veilig. Zal ik dit aan Sofie laten weten?`;
+      `Klik niet op de link. U bent veilig. Zal ik dit aan ${familyDisplayName(next)} laten weten?`;
     return {
       ...conversation(next, {
         status: 'confirm',
@@ -655,7 +694,7 @@ export function interpretUtterance(state, text, now = new Date()) {
   if (n.includes('factuur') || n.includes('elektriciteit') || n.includes('fluvius') || n.includes('rekening')) {
     const reply =
       `Dit is een gewone factuur van Fluvius voor elektriciteit, ${greetingName(next)}. ` +
-      `Het bedrag is € 62,40 en de vervaldag is over twee weken. Dit is geen phishing. Zal ik Sofie een seintje geven?`;
+      `Het bedrag is € 62,40 en de vervaldag is over twee weken. Dit is geen phishing. Zal ik ${familyDisplayName(next)} een seintje geven?`;
     return {
       ...conversation(next, {
         status: 'confirm',
@@ -724,7 +763,7 @@ export function interpretUtterance(state, text, now = new Date()) {
     return conversation(next, { status: 'answered', assistantText: reply, subtitle: reply });
   }
 
-  const fallback = `Dat kan ik in deze demo nog niet klaarzetten, ${greetingName(next)}. Probeer gerust: een brief, boodschappen, een afspraak, pilletjes, of vragen wanneer Sofie langskomt.`;
+  const fallback = `Dat kan ik in deze demo nog niet klaarzetten, ${greetingName(next)}. Probeer gerust: een brief, boodschappen, een afspraak, pilletjes, of vragen wanneer ${familyDisplayName(next)} langskomt.`;
   return conversation(next, { status: 'answered', assistantText: fallback, subtitle: fallback });
 }
 
@@ -762,14 +801,14 @@ export function confirmPending(state, yes, now = new Date()) {
       {
         kind: pending.topic === 'phishing' ? 'phishing' : 'factuur',
         title: pending.topic === 'phishing' ? 'Verdachte sms uitgelegd' : 'Factuur uitgelegd',
-        detail: pending.summary + ' Maria kreeg uitleg in klare taal.',
+        detail: pending.summary + ` ${seniorDisplayName(next)} kreeg uitleg in klare taal.`,
       },
       now
     );
     const reply =
       pending.topic === 'phishing'
-        ? `Ik heb het aan Sofie laten weten, ${name}. U hoeft niets te betalen.`
-        : `Ik heb Sofie verwittigd over de factuur, ${name}. Alles in orde.`;
+        ? `Ik heb het aan ${familyDisplayName(next)} laten weten, ${name}. U hoeft niets te betalen.`
+        : `Ik heb ${familyDisplayName(next)} verwittigd over de factuur, ${name}. Alles in orde.`;
     return conversation(next, { status: 'answered', assistantText: reply, subtitle: reply, scan: next.conversation.scan });
   }
 
@@ -801,12 +840,12 @@ export function confirmPending(state, yes, now = new Date()) {
         next,
         {
           kind: 'goedkeuring-wacht',
-          title: 'Boodschappen wachten op Sofie',
+          title: `Boodschappen wachten op ${familyDisplayName(next)}`,
           detail: `${pending.items.map((i) => i.label).join(', ')} — ${euro(total)}. Geen automatische betaling.`,
         },
         now
       );
-      const reply = `Ik heb het lijstje klaargezet, ${name}. Omdat het meer is dan ${euro(threshold)}, vraagt Sofie eerst goedkeuring. Er wordt niets automatisch betaald.`;
+      const reply = `Ik heb het lijstje klaargezet, ${name}. Omdat het meer is dan ${euro(threshold)}, vraagt ${familyDisplayName(next)} eerst goedkeuring. Er wordt niets automatisch betaald.`;
       return conversation(next, { status: 'answered', assistantText: reply, subtitle: reply, scan: null });
     }
     next.feed = addFeed(
@@ -818,7 +857,7 @@ export function confirmPending(state, yes, now = new Date()) {
       },
       now
     );
-    const reply = `Het lijstje staat klaar bij ${shop}, ${name}. Sofie ziet het in het familieportaal. Er wordt niets automatisch betaald.`;
+    const reply = `Het lijstje staat klaar bij ${shop}, ${name}. ${familyDisplayName(next)} ziet het in het familieportaal. Er wordt niets automatisch betaald.`;
     return conversation(next, { status: 'answered', assistantText: reply, subtitle: reply, scan: null });
   }
 
@@ -840,7 +879,7 @@ export function confirmPending(state, yes, now = new Date()) {
       },
       now
     );
-    const reply = `De afspraak bij ${pending.salon} staat in de agenda, ${name}. Sofie ziet het ook.`;
+    const reply = `De afspraak bij ${pending.salon} staat in de agenda, ${name}. ${familyDisplayName(next)} ziet het ook.`;
     return conversation(next, { status: 'answered', assistantText: reply, subtitle: reply, scan: null });
   }
 
@@ -874,3 +913,5 @@ export function leefprofielSummary(state) {
 export function resetDemoState(now = new Date()) {
   return createInitialState(now);
 }
+
+export { emptyAnswers, sampleAnswers, validateAll };

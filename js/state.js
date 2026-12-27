@@ -1,11 +1,29 @@
 import { STORAGE_KEY, createInitialState, resetDemoState } from './engine.js';
+import { isOnboardingComplete } from './onboarding.js';
+
+const LEGACY_KEYS = ['elderly_bot_demo_v1', 'elderly_bot_demo_v2'];
+
+export function storageAvailable() {
+  try {
+    const k = '__elderly_bot_probe__';
+    localStorage.setItem(k, '1');
+    localStorage.removeItem(k);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function loadState() {
   try {
+    for (const key of LEGACY_KEYS) localStorage.removeItem(key);
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return createInitialState();
     const parsed = JSON.parse(raw);
-    if (!parsed || parsed.version !== 2) return createInitialState();
+    if (!parsed || parsed.version !== 3) return createInitialState();
+    if (parsed.onboarding?.complete && !isOnboardingComplete(parsed)) {
+      return { ...parsed, onboarding: { ...parsed.onboarding, complete: false }, view: 'onboarding' };
+    }
     return parsed;
   } catch {
     return createInitialState();
@@ -13,13 +31,18 @@ export function loadState() {
 }
 
 export function saveState(state) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err };
+  }
 }
 
 export function clearState() {
-  localStorage.removeItem(STORAGE_KEY);
   try {
-    localStorage.removeItem('elderly_bot_demo_v1');
+    localStorage.removeItem(STORAGE_KEY);
+    for (const key of LEGACY_KEYS) localStorage.removeItem(key);
   } catch {
     /* ignore */
   }

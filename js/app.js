@@ -1,22 +1,29 @@
 import { loadState, saveState, clearState } from './state.js';
 import {
-  applyLeefprofiel,
+  applyOnboardingAnswers,
   confirmMedication,
   confirmPending,
   dayOverviewText,
   euro,
+  familyDisplayName,
   formatWhen,
   greetingName,
   interpretUtterance,
-  leefprofielSummary,
   medicationPrompt,
   medicationStatus,
   monthSummary,
   setApprovalDecision,
-  SETUP_STEPS,
   startScenario,
   upsertCalendarEvent,
 } from './engine.js';
+import {
+  emptyAnswers,
+  isOnboardingComplete,
+  ONBOARDING_STEPS,
+  profileToAnswers,
+  validateAll,
+  validateStep,
+} from './onboarding.js';
 import { emergencyModalModel, buildEmergencyFeedItem, EMERGENCY_DISCLAIMER } from './emergency.js';
 import { speakDutch, startListening, stopSpeaking, recognitionSupported } from './speech.js';
 
@@ -29,19 +36,27 @@ let listening = false;
 let speaking = false;
 let recognizer = null;
 let toastTimer = 0;
+let stepErrors = [];
 
 function persist() {
-  saveState(state);
+  const result = saveState(state);
+  if (!result.ok) toast('Opslaan in deze browser is niet gelukt. De antwoorden blijven alleen in dit venster.');
+  return result.ok;
 }
 
 function toast(msg) {
   toastEl.textContent = msg;
   toastEl.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2400);
+  toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+}
+
+function gated() {
+  return !isOnboardingComplete(state);
 }
 
 function setView(view) {
+  if (gated()) return;
   state = { ...state, view };
   persist();
   render();
@@ -158,12 +173,263 @@ function escapeHtml(s) {
     .replace(/"/g, '&quot;');
 }
 
-function roleLabel(role) {
-  return ({ kapper: 'Kapper', huisarts: 'Huisarts', apotheek: 'Apotheek', supermarkt: 'Supermarkt', klusjesman: 'Klusjesman', buur: 'Buur / vriend' }[role] || role);
+function answers() {
+  return { ...emptyAnswers(), ...(state.onboarding?.answers || {}) };
 }
 
-function checked(v) {
-  return v ? 'checked' : '';
+function choice(name, value, current, label) {
+  return `<label class="choice"><input type="radio" name="${name}" value="${value}" ${current === value ? 'checked' : ''}> <span>${label}</span></label>`;
+}
+
+function field(label, name, value, attrs = '') {
+  return `<label>${label}<input name="${name}" value="${escapeHtml(value)}" ${attrs}></label>`;
+}
+
+function providerBlock(answersObj, modeKey, title, nameKey, phoneKey, addressKey) {
+  const mode = answersObj[modeKey];
+  return `
+    <div class="provider-block">
+      <p class="field-label">${title}</p>
+      <div class="choice-row">
+        ${choice(modeKey, 'ja', mode, 'Ja, vaste persoon')}
+        ${choice(modeKey, 'nvt', mode, 'Niet van toepassing')}
+      </div>
+      ${mode === 'ja' ? `
+        <div class="form-grid">
+          ${field('Naam', nameKey, answersObj[nameKey], 'placeholder="bv. naam van de praktijk of zaak"')}
+          ${field('Telefoon', phoneKey, answersObj[phoneKey], 'placeholder="optioneel"')}
+          ${field('Adres', addressKey, answersObj[addressKey], 'placeholder="optioneel"')}
+        </div>` : ''}
+    </div>`;
+}
+
+function renderOnboarding() {
+  const a = answers();
+  const step = Math.max(0, Math.min(ONBOARDING_STEPS.length - 1, Number(state.onboarding?.step) || 0));
+  const meta = ONBOARDING_STEPS[step];
+  const editing = !!state.onboarding?.editing;
+  return `
+    <section class="onboard" data-view="onboarding">
+      <div class="onboard-card">
+        <p class="kicker">${editing ? 'Profiel aanpassen' : 'Eerst het profiel'}</p>
+        <h1>${editing ? 'Profiel bijwerken' : 'Welkom bij Elderly Bot'}</h1>
+        <p class="lead">Beantwoord alle vragen. Daarna opent de demo. Voorbeelden in de velden zijn alleen hints.</p>
+        <p class="privacy-note">Deze demo bewaart gegevens alleen in deze browser. Gebruik bij voorkeur fictieve gegevens.</p>
+        <div class="progress-track" aria-hidden="true"><span style="width:${((step + 1) / ONBOARDING_STEPS.length) * 100}%"></span></div>
+        <p class="progress-label">Stap ${step + 1} van ${ONBOARDING_STEPS.length} · ${escapeHtml(meta.title)}</p>
+        ${stepErrors.length ? `<div class="form-errors" id="formErrors">${stepErrors.map((e) => `<p>${escapeHtml(e)}</p>`).join('')}</div>` : ''}
+        <form id="onboardForm" class="setup-form">
+          ${renderOnboardStep(meta.id, a)}
+          <div class="wizard-nav">
+            <button type="button" class="btn-soft" id="onboardBack" ${step === 0 ? 'disabled' : ''}>Vorige</button>
+            ${meta.id === 'overzicht'
+              ? `<button type="submit" class="btn-ok" id="onboardFinish">${editing ? 'Profiel bewaren' : 'Profiel bewaren en starten'}</button>`
+              : `<button type="submit" class="btn-ok" id="onboardNext">Volgende</button>`}
+          </div>
+        </form>
+      </div>
+      <div class="sos-bar">
+        <button type="button" class="sos-btn" id="sosBtn">
+          <span class="sos-txt"><b>Noodgeval · Bel 112</b><span>${escapeHtml(EMERGENCY_DISCLAIMER)}</span></span>
+        </button>
+      </div>
+    </section>`;
+}
+
+function renderOnboardStep(id, a) {
+  if (id === 'persoon') {
+    return `<section class="surface">
+      <h2>Persoon & aanspreking</h2>
+      <div class="form-grid">
+        ${field('Volledige naam', 'fullName', a.fullName, 'placeholder="bv. Maria Peeters" autocomplete="off"')}
+        ${field('Aanspreekvorm', 'greeting', a.greeting, 'placeholder="bv. mevrouw Peeters"')}
+        ${field('Leeftijd', 'age', a.age, 'type="number" min="50" max="110" placeholder="bv. 81"')}
+        ${field('Gemeente', 'city', a.city, 'placeholder="bv. Berchem, Antwerpen"')}
+        <label class="span2">Adres <input name="address" value="${escapeHtml(a.address)}" placeholder="straat en nummer"></label>
+      </div>
+    </section>`;
+  }
+  if (id === 'zintuigen') {
+    return `<section class="surface">
+      <h2>Taal, stem, gehoor en zicht</h2>
+      <p class="field-label">Toon</p>
+      <div class="choice-row">${choice('tone', 'warm', a.tone, 'Warm & sociaal')}${choice('tone', 'kort', a.tone, 'Kort & rustig')}</div>
+      <p class="field-label">Spreektempo</p>
+      <div class="choice-row">${choice('speechRate', 'rustig', a.speechRate, 'Rustig')}${choice('speechRate', 'normaal', a.speechRate, 'Normaal')}</div>
+      <p class="field-label">Gehoor</p>
+      <div class="choice-row">${choice('hearing', 'goed', a.hearing, 'Goed')}${choice('hearing', 'slechthorend', a.hearing, 'Licht slechthorend')}</div>
+      <p class="field-label">Zicht</p>
+      <div class="choice-row">${choice('vision', 'normaal', a.vision, 'Normaal')}${choice('vision', 'groot', a.vision, 'Extra groot lettertype')}</div>
+    </section>`;
+  }
+  if (id === 'medicatie') {
+    return `<section class="surface">
+      <h2>Medicatie</h2>
+      <p class="field-label">Neemt de persoon pilletjes of medicatie?</p>
+      <div class="choice-row">${choice('takesMedication', 'ja', a.takesMedication, 'Ja')}${choice('takesMedication', 'nee', a.takesMedication, 'Nee')}</div>
+      ${a.takesMedication === 'ja' ? `
+        ${(a.medications || []).map((m, i) => `
+          <div class="med-row">
+            <label>Naam <input name="med-name-${i}" value="${escapeHtml(m.name)}" placeholder="bv. Bloeddruk"></label>
+            <label>Dosis <input name="med-dose-${i}" value="${escapeHtml(m.dose)}" placeholder="bv. 1 tablet"></label>
+            <label>Tijdstip <input name="med-time-${i}" type="time" value="${escapeHtml(m.time)}"></label>
+            <label>Moment <input name="med-moment-${i}" value="${escapeHtml(m.moment)}" placeholder="bv. bij ontbijt"></label>
+            <label class="span2">Instructie <input name="med-instruction-${i}" value="${escapeHtml(m.instruction)}" placeholder="bv. met een glas water"></label>
+            <button type="button" class="btn-text" data-remove-med="${i}">Verwijderen</button>
+          </div>`).join('')}
+        <button type="button" class="btn-soft" id="addMed">Medicament toevoegen</button>
+        <p class="field-label">AI-herinnering</p>
+        <div class="choice-row">${choice('medReminderOn', 'ja', a.medReminderOn, 'Ja')}${choice('medReminderOn', 'nee', a.medReminderOn, 'Nee')}</div>
+        <p class="field-label">Familie verwittigen als niet bevestigd na 60 min</p>
+        <div class="choice-row">${choice('notifyFamilyIfUnconfirmed', 'ja', a.notifyFamilyIfUnconfirmed, 'Ja')}${choice('notifyFamilyIfUnconfirmed', 'nee', a.notifyFamilyIfUnconfirmed, 'Nee')}</div>
+      ` : ''}
+    </section>`;
+  }
+  if (id === 'geheugen') {
+    return `<section class="surface">
+      <h2>Geheugen & vergeetachtigheid</h2>
+      <p class="field-label">Mate van vergeetachtigheid</p>
+      <div class="choice-col">
+        ${choice('forgetfulness', 'niet', a.forgetfulness, 'Niet vergeetachtig')}
+        ${choice('forgetfulness', 'licht', a.forgetfulness, 'Licht vergeetachtig')}
+        ${choice('forgetfulness', 'snel', a.forgetfulness, 'Snel vergeetachtig — extra geduld')}
+      </div>
+      <p class="field-label">Anti-dubbelbeveiliging</p>
+      <div class="choice-row">${choice('antiDuplicate', 'ja', a.antiDuplicate, 'Ja')}${choice('antiDuplicate', 'nee', a.antiDuplicate, 'Nee')}</div>
+      <p class="field-label">Zachte dagoverzicht-herhaling</p>
+      <div class="choice-row">${choice('dayOverviewRepeat', 'ja', a.dayOverviewRepeat, 'Ja')}${choice('dayOverviewRepeat', 'nee', a.dayOverviewRepeat, 'Nee')}</div>
+      <p class="field-label">Discreet familiesignaal bij herhaalde vragen</p>
+      <div class="choice-row">${choice('familySignalRepeats', 'ja', a.familySignalRepeats, 'Ja')}${choice('familySignalRepeats', 'nee', a.familySignalRepeats, 'Nee')}</div>
+      <p class="muted">Dit is dagelijkse geheugensteun, geen medische diagnose.</p>
+    </section>`;
+  }
+  if (id === 'zorg') {
+    return `<section class="surface">
+      <h2>Huisarts & apotheek</h2>
+      ${providerBlock(a, 'gpMode', 'Huisarts', 'gpName', 'gpPhone', 'gpAddress')}
+      ${providerBlock(a, 'pharmacyMode', 'Apotheek', 'pharmacyName', 'pharmacyPhone', 'pharmacyAddress')}
+    </section>`;
+  }
+  if (id === 'familie') {
+    return `<section class="surface">
+      <h2>Familie & noodcontact</h2>
+      <div class="form-grid">
+        ${field('Familielid', 'familyName', a.familyName, 'placeholder="bv. naam van dochter of zoon"')}
+        ${field('Relatie', 'familyRelation', a.familyRelation, 'placeholder="bv. dochter"')}
+        ${field('Telefoon familie', 'familyPhone', a.familyPhone, 'placeholder="0470 00 00 00"')}
+        ${field('Noodcontact', 'emergencyName', a.emergencyName, 'placeholder="bv. buurvrouw"')}
+        ${field('Relatie noodcontact', 'emergencyRelation', a.emergencyRelation, 'placeholder="bv. buur"')}
+        ${field('Telefoon noodcontact', 'emergencyPhone', a.emergencyPhone, 'placeholder="0470 00 00 00"')}
+      </div>
+    </section>`;
+  }
+  if (id === 'aanbieders') {
+    return `<section class="surface">
+      <h2>Kapper, supermarkt en andere vertrouwde personen</h2>
+      ${providerBlock(a, 'hairdresserMode', 'Kapper', 'hairdresserName', 'hairdresserPhone', 'hairdresserAddress')}
+      ${providerBlock(a, 'supermarketMode', 'Supermarkt', 'supermarketName', 'supermarketPhone', 'supermarketAddress')}
+      ${a.supermarketMode === 'ja' ? field('Favoriete producten', 'favoriteProducts', a.favoriteProducts, 'placeholder="bv. brood, melk"') : ''}
+      ${providerBlock(a, 'handymanMode', 'Klusjesman', 'handymanName', 'handymanPhone', 'handymanAddress')}
+      ${providerBlock(a, 'neighborMode', 'Buur of vriend', 'neighborName', 'neighborPhone', 'neighborAddress')}
+    </section>`;
+  }
+  if (id === 'dagritme') {
+    return `<section class="surface">
+      <h2>Dagritme, voeding, mobiliteit en interesses</h2>
+      <div class="form-grid">
+        ${field('Opstaantijd', 'wakeTime', a.wakeTime, 'type="time"')}
+        ${field('Slaaptijd', 'sleepTime', a.sleepTime, 'type="time"')}
+        ${field('Middagdutje van', 'napStart', a.napStart, 'type="time"')}
+        ${field('Middagdutje tot', 'napEnd', a.napEnd, 'type="time"')}
+        <label class="span2">Interesses / hobby’s <input name="hobbies" value="${escapeHtml(a.hobbies)}" placeholder="bv. tuinieren"></label>
+      </div>
+      <p class="field-label">Dieet</p>
+      <div class="choice-row">${choice('dietChoice', 'geen', a.dietChoice, 'Geen bijzonder dieet')}${choice('dietChoice', 'ja', a.dietChoice, 'Wel een dieet')}</div>
+      ${a.dietChoice === 'ja' ? `<div class="chip-row">${['zoutarm', 'lactosevrij', 'suikerarm'].map((d) => `<label class="pill-check"><input type="checkbox" name="diet" value="${d}" ${(a.diet || []).includes(d) ? 'checked' : ''}> ${d}</label>`).join('')}</div>` : ''}
+      ${field('Allergieën', 'allergies', a.allergies, 'placeholder="geen, of bv. noten"')}
+      <p class="field-label">Mobiliteit</p>
+      <div class="choice-col">
+        ${choice('mobility', 'te-voet', a.mobility, 'Zelfstandig te voet')}
+        ${choice('mobility', 'rollator', a.mobility, 'Rollator')}
+        ${choice('mobility', 'rolstoel', a.mobility, 'Rolstoel')}
+        ${choice('mobility', 'vervoer', a.mobility, 'Vervoer nodig bij afspraken')}
+      </div>
+      ${field('Huisnotities', 'homeNotes', a.homeNotes, 'placeholder="geen, of bv. extra tijd aan de deur"')}
+    </section>`;
+  }
+  if (id === 'grenzen') {
+    return `<section class="surface">
+      <h2>Budget, drempel en wat familie mag zien</h2>
+      <div class="form-grid">
+        ${field('Goedkeuringsdrempel (€)', 'approvalThreshold', a.approvalThreshold, 'type="number" min="0" placeholder="bv. 40"')}
+        ${field('Maandbudget (€)', 'monthlyBudget', a.monthlyBudget, 'type="number" min="0" placeholder="bv. 250"')}
+        ${field('Wie mag goedkeuren', 'approverName', a.approverName, 'placeholder="naam van het familielid"')}
+      </div>
+      <p class="field-label">Familie mag medicatie zien</p>
+      <div class="choice-row">${choice('familySeesMeds', 'ja', a.familySeesMeds, 'Ja')}${choice('familySeesMeds', 'nee', a.familySeesMeds, 'Nee')}</div>
+      <p class="field-label">Familie mag de agenda zien</p>
+      <div class="choice-row">${choice('familySeesAgenda', 'ja', a.familySeesAgenda, 'Ja')}${choice('familySeesAgenda', 'nee', a.familySeesAgenda, 'Nee')}</div>
+      <p class="field-label">Familie mag uitgaven zien</p>
+      <div class="choice-row">${choice('familySeesSpending', 'ja', a.familySeesSpending, 'Ja')}${choice('familySeesSpending', 'nee', a.familySeesSpending, 'Nee')}</div>
+      <p class="field-label">Familie mag geheugensteun zien</p>
+      <div class="choice-row">${choice('familySeesMemory', 'ja', a.familySeesMemory, 'Ja')}${choice('familySeesMemory', 'nee', a.familySeesMemory, 'Nee')}</div>
+    </section>`;
+  }
+  const check = validateAll(a);
+  return `<section class="surface" id="reviewCard">
+    <h2>Overzicht van het profiel</h2>
+    <p class="muted">Controleer de antwoorden. Alles wordt in deze browser bewaard.</p>
+    <dl class="review-list">
+      <div><dt>Naam</dt><dd>${escapeHtml(a.fullName)} · ${escapeHtml(a.greeting)}</dd></div>
+      <div><dt>Adres</dt><dd>${escapeHtml(a.address)}, ${escapeHtml(a.city)}</dd></div>
+      <div><dt>Stem & zintuigen</dt><dd>${escapeHtml(a.tone)} · ${escapeHtml(a.speechRate)} · gehoor ${escapeHtml(a.hearing)} · zicht ${escapeHtml(a.vision)}</dd></div>
+      <div><dt>Medicatie</dt><dd>${a.takesMedication === 'ja' ? escapeHtml((a.medications || []).map((m) => m.name).join(', ')) : 'Geen medicatie'}</dd></div>
+      <div><dt>Geheugen</dt><dd>${escapeHtml(a.forgetfulness)}</dd></div>
+      <div><dt>Huisarts</dt><dd>${a.gpMode === 'nvt' ? 'Niet van toepassing' : escapeHtml(a.gpName)}</dd></div>
+      <div><dt>Apotheek</dt><dd>${a.pharmacyMode === 'nvt' ? 'Niet van toepassing' : escapeHtml(a.pharmacyName)}</dd></div>
+      <div><dt>Familie</dt><dd>${escapeHtml(a.familyName)} (${escapeHtml(a.familyRelation)})</dd></div>
+      <div><dt>Noodcontact</dt><dd>${escapeHtml(a.emergencyName)}</dd></div>
+      <div><dt>Kapper</dt><dd>${a.hairdresserMode === 'nvt' ? 'Niet van toepassing' : escapeHtml(a.hairdresserName)}</dd></div>
+      <div><dt>Supermarkt</dt><dd>${a.supermarketMode === 'nvt' ? 'Niet van toepassing' : escapeHtml(a.supermarketName)}</dd></div>
+      <div><dt>Budget</dt><dd>drempel € ${escapeHtml(a.approvalThreshold)} · maand € ${escapeHtml(a.monthlyBudget)}</dd></div>
+    </dl>
+    ${check.ok ? '<p class="ok-note">Alle toepasselijke vragen zijn beantwoord.</p>' : `<div class="form-errors">${check.errors.map((e) => `<p>${escapeHtml(e)}</p>`).join('')}</div>`}
+  </section>`;
+}
+
+function collectOnboardForm() {
+  const form = document.getElementById('onboardForm');
+  const a = answers();
+  if (!form) return a;
+  const fd = new FormData(form);
+  const stepId = ONBOARDING_STEPS[state.onboarding?.step || 0]?.id;
+  const take = (key) => (fd.has(key) ? String(fd.get(key) || '') : a[key]);
+  const next = { ...a };
+  for (const key of Object.keys(emptyAnswers())) {
+    if (key === 'medications' || key === 'diet') continue;
+    if (fd.has(key)) next[key] = String(fd.get(key) || '');
+  }
+  if (stepId === 'medicatie' && next.takesMedication === 'ja') {
+    const count = Math.max(1, (a.medications || []).length);
+    next.medications = Array.from({ length: count }, (_, i) => ({
+      name: String(fd.get('med-name-' + i) || ''),
+      dose: String(fd.get('med-dose-' + i) || ''),
+      time: String(fd.get('med-time-' + i) || ''),
+      moment: String(fd.get('med-moment-' + i) || ''),
+      instruction: String(fd.get('med-instruction-' + i) || ''),
+    }));
+  }
+  if (stepId === 'dagritme') next.diet = fd.getAll('diet').map(String);
+  void take;
+  return next;
+}
+
+function saveOnboardProgress(nextAnswers = collectOnboardForm()) {
+  state = {
+    ...state,
+    onboarding: { ...(state.onboarding || {}), answers: nextAnswers, complete: false },
+  };
+  persist();
 }
 
 function renderSenior() {
@@ -174,6 +440,7 @@ function renderSenior() {
   const showMed = !!prompt && !pending;
   const large = state.profile.vision === 'groot';
   const clearCaptions = state.profile.hearing === 'slechthorend';
+  const fam = familyDisplayName(state);
   return `
     <section class="senior-stage" data-view="senior">
       <div class="senior ${pending ? 'is-confirm' : ''} ${large ? 'type-xl' : ''} ${clearCaptions ? 'captions-clear' : ''}">
@@ -181,7 +448,6 @@ function renderSenior() {
           <h1 class="hello">Goeiedag, ${escapeHtml(greet)}</h1>
           <p class="ask">${state.profile.tone === 'kort' ? 'Ik luister.' : 'Ik help u rustig, één vraag tegelijk.'}</p>
         </div>
-
         <div class="speech-wrap">
           <button type="button" class="speech-btn" id="speechBtn" aria-label="Druk en zeg wat ik voor u kan doen">
             <span class="orb-ring" aria-hidden="true"></span>
@@ -189,20 +455,15 @@ function renderSenior() {
           </button>
           <p class="speech-status" id="speechStatus">Druk en zeg wat ik voor u kan doen</p>
         </div>
-
         <div class="audio-row">
           <button type="button" class="pill" id="muteBtn" aria-pressed="${state.muted ? 'true' : 'false'}">${state.muted ? 'Geluid uit' : 'Geluid aan'}</button>
           <button type="button" class="pill" id="calmBtn" aria-pressed="${state.calmSpeech ? 'true' : 'false'}">Rustig tempo</button>
         </div>
-
         ${state.profile.dayOverviewRepeat ? `<p class="day-recap">${escapeHtml(dayOverviewText(state))}</p>` : ''}
-
         <div class="subtitle-card ${c.status === 'idle' ? 'idle' : ''}" id="subtitleCard" aria-live="polite">
           <p class="subtitle" id="subtitle">${escapeHtml(c.subtitle || '')}</p>
         </div>
-
         ${c.scan ? `<article class="scan-card" id="scanCard"><p class="scan-kicker">${escapeHtml(c.scan.title)}</p><p>${escapeHtml(c.scan.body)}</p></article>` : ''}
-
         ${showMed ? `
           <div class="med-prompt" id="medPrompt">
             <p>${escapeHtml(prompt.text)}</p>
@@ -211,7 +472,6 @@ function renderSenior() {
               <button type="button" class="btn-nee" id="medSnooze">Herinner over 15 min</button>
             </div>
           </div>` : ''}
-
         ${pending ? `
           <div class="confirm-row" id="confirmRow">
             <div class="confirm-btns">
@@ -219,13 +479,12 @@ function renderSenior() {
               <button type="button" class="btn-nee" id="btnNee">Nee</button>
             </div>
           </div>` : ''}
-
         <div class="quick">
           <button type="button" class="quick-pill" data-scenario="brief">Brief</button>
           <button type="button" class="quick-pill" data-scenario="boodschappen">Boodschappen</button>
           <button type="button" class="quick-pill" data-scenario="afspraak">Afspraken</button>
-          <button type="button" class="quick-pill" data-scenario="pilletjes">Pilletjes</button>
-          <button type="button" class="quick-pill" data-scenario="vergeten">Sofie?</button>
+          ${state.profile.takesMedication ? '<button type="button" class="quick-pill" data-scenario="pilletjes">Pilletjes</button>' : ''}
+          <button type="button" class="quick-pill" data-scenario="vergeten">${escapeHtml(fam.split(' ')[0] || 'Familie')}?</button>
         </div>
       </div>
       <div class="sos-bar">
@@ -241,45 +500,46 @@ function renderFamily() {
   const pending = (state.pendingApprovals || []).filter((p) => p.status === 'pending');
   const feed = [...(state.feed || [])].sort((a, b) => new Date(b.at) - new Date(a.at));
   const cal = [...(state.calendar || [])].sort((a, b) => new Date(a.at) - new Date(b.at));
-  const memCount = state.repeatedQuestions?.['sofie-visit'] || 0;
+  const memCount = state.repeatedQuestions?.['family-visit'] || 0;
   const meds = medicationStatus(state);
+  const fam = familyDisplayName(state);
+  const p = state.profile;
   return `
     <section class="portal" data-view="family">
       <header class="portal-head">
         <div>
           <p class="kicker">Familie</p>
-          <h1>Goeiedag, Sofie</h1>
-          <p class="lead">${escapeHtml(state.profile.fullName)} · ${escapeHtml(state.profile.city)}</p>
+          <h1>Goeiedag, ${escapeHtml(fam)}</h1>
+          <p class="lead">${escapeHtml(p.fullName)} · ${escapeHtml(p.city)}</p>
         </div>
-        <div class="status-pill" id="linkStatusFamily">AI-agent gekoppeld aan leefprofiel</div>
+        <div class="status-pill">AI-agent gekoppeld aan leefprofiel</div>
       </header>
-
+      ${p.familySeesSpending ? `
       <div class="stats">
         <article><span>Deze maand</span><b>${euro(sum.spent)}</b></article>
         <article><span>Wacht op goedkeuring</span><b>${euro(sum.waiting)}</b></article>
         <article><span>Maandbudget</span><b>${euro(sum.budget)}</b></article>
-      </div>
-
+      </div>` : ''}
       <div class="portal-grid">
         <section class="surface">
           <h2>Goedkeuren</h2>
-          <p class="muted">Drempel ${euro(state.profile.approvalThreshold)}. Geen automatische betalingen.</p>
-          ${pending.length ? pending.map((p) => `
-            <article class="approval" data-approval="${escapeHtml(p.id)}">
+          <p class="muted">Drempel ${euro(p.approvalThreshold)}. Goedkeurder: ${escapeHtml(p.approver)}. Geen automatische betalingen.</p>
+          ${pending.length ? pending.map((item) => `
+            <article class="approval" data-approval="${escapeHtml(item.id)}">
               <div>
-                <h3>${escapeHtml(p.title)}</h3>
-                <p>${escapeHtml(p.reason)} · <b>${euro(p.amount)}</b></p>
+                <h3>${escapeHtml(item.title)}</h3>
+                <p>${escapeHtml(item.reason)} · <b>${euro(item.amount)}</b></p>
               </div>
               <div class="approval-btns">
-                <button type="button" class="btn-ok" data-approve="${escapeHtml(p.id)}">Goedkeuren</button>
-                <button type="button" class="btn-no" data-reject="${escapeHtml(p.id)}">Weigeren</button>
+                <button type="button" class="btn-ok" data-approve="${escapeHtml(item.id)}">Goedkeuren</button>
+                <button type="button" class="btn-no" data-reject="${escapeHtml(item.id)}">Weigeren</button>
               </div>
             </article>`).join('') : '<p class="empty">Niets wacht op goedkeuring.</p>'}
         </section>
-
+        ${p.familySeesMeds ? `
         <section class="surface" id="medToday">
           <h2>Medicatie vandaag</h2>
-          ${state.profile.takesMedication ? `
+          ${p.takesMedication ? `
             <ul class="med-list">
               ${meds.map((m) => `
                 <li>
@@ -290,220 +550,101 @@ function renderFamily() {
                   <em class="med-status ${m.status}">${m.status === 'taken' ? 'Genomen' : 'Nog in te nemen'}</em>
                 </li>`).join('')}
             </ul>` : '<p class="muted">Geen medicatie in het leefprofiel.</p>'}
-        </section>
-
+        </section>` : ''}
         <section class="surface span2">
           <h2>Vandaag</h2>
-          ${memCount >= 2 && state.profile.familySignalRepeats ? `<p class="memory-note">Dagelijkse geheugensteun: de vraag over Sofie werd ${memCount} keer gesteld. Geen diagnose.</p>` : ''}
+          ${memCount >= 2 && p.familySignalRepeats && p.familySeesMemory ? `<p class="memory-note">Dagelijkse geheugensteun: de vraag over ${escapeHtml(fam)} werd ${memCount} keer gesteld. Geen diagnose.</p>` : ''}
           <ol class="timeline" id="activityFeed">
-            ${feed.map((f) => `
+            ${feed.length ? feed.map((f) => `
               <li class="k-${escapeHtml(f.kind)}">
                 <time>${escapeHtml(formatWhen(f.at, { weekday: 'short' }))}</time>
                 <b>${escapeHtml(f.title)}</b>
                 <span>${escapeHtml(f.detail)}</span>
-              </li>`).join('')}
+              </li>`).join('') : '<li class="muted">Nog geen activiteit.</li>'}
           </ol>
         </section>
-
+        ${p.familySeesAgenda ? `
         <section class="surface span2">
           <h2>Gedeelde agenda</h2>
           <ul class="cal-list" id="calendarList">
-            ${cal.map((e) => `
+            ${cal.length ? cal.map((e) => `
               <li>
                 <div>
                   <b>${escapeHtml(e.title)}</b>
                   <span>${escapeHtml(formatWhen(e.at))}</span>
                 </div>
                 <button type="button" class="btn-text" data-edit-cal="${escapeHtml(e.id)}">Aanpassen</button>
-              </li>`).join('')}
+              </li>`).join('') : '<li class="muted">Nog geen afspraken.</li>'}
           </ul>
           <form class="cal-form" id="calForm">
-            <label>Titel <input name="title" required placeholder="Sofie komt langs"></label>
+            <label>Titel <input name="title" required placeholder="Bezoek"></label>
             <label>Wanneer <input name="at" type="datetime-local" required></label>
-            <label>Wie <input name="who" placeholder="Sofie Peeters"></label>
+            <label>Wie <input name="who" placeholder="${escapeHtml(fam)}"></label>
             <button type="submit" class="btn-ok">Toevoegen</button>
           </form>
-        </section>
+        </section>` : ''}
       </div>
     </section>`;
 }
 
-function renderSetup() {
+function renderProfile() {
+  const a = state.onboarding?.complete ? profileToAnswers(state) : answers();
   const p = state.profile;
-  const step = Number(state.setupStep) || 1;
-  const diet = p.diet || [];
   return `
     <section class="portal setup" data-view="setup">
       <header class="portal-head">
         <div>
-          <p class="kicker">Setup aan huis</p>
+          <p class="kicker">Profiel</p>
           <h1>Leefprofiel</h1>
-          <p class="lead">White-glove intake. Wat u hier bewaart, stuurt de spraakassistent en het familieportaal meteen.</p>
+          <p class="lead">Alle antwoorden uit de vragenlijst. Aanpassen werkt meteen door in de demo.</p>
         </div>
         <div class="status-pill" id="linkStatus">${p.linked ? 'AI-agent gekoppeld aan leefprofiel' : 'Nog niet gekoppeld'}</div>
       </header>
-
-      <div class="wizard-progress" aria-label="Voortgang">
-        ${SETUP_STEPS.map((s) => `
-          <button type="button" class="step-pill ${s.id === step ? 'on' : ''} ${s.id < step ? 'done' : ''}" data-step="${s.id}">
-            <i>${s.id}</i><span>${escapeHtml(s.title)}</span>
-          </button>`).join('')}
-      </div>
-      <p class="progress-label">Stap ${step} van 6 · ${escapeHtml(SETUP_STEPS[step - 1].title)}</p>
-
-      <form id="setupForm" class="setup-form">
-        <section class="surface step-panel ${step === 1 ? 'on' : ''}" data-panel="1" id="setup-step-1">
-          <h2>Stap 1 · Persoon & zintuigen</h2>
-          <div class="form-grid">
-            <label>Volledige naam <input name="fullName" value="${escapeHtml(p.fullName)}"></label>
-            <label>Aanspreekvorm <input name="greeting" value="${escapeHtml(p.greeting)}"></label>
-            <label>Leeftijd <input name="age" type="number" min="60" max="110" value="${escapeHtml(p.age)}"></label>
-            <label>Gemeente <input name="city" value="${escapeHtml(p.city)}"></label>
-            <label class="span2">Adres <input name="address" value="${escapeHtml(p.address)}"></label>
-            <label>Taal / toon
-              <select name="tone">
-                <option value="warm" ${p.tone === 'warm' ? 'selected' : ''}>Warm & sociaal</option>
-                <option value="kort" ${p.tone === 'kort' ? 'selected' : ''}>Kort & rustig</option>
-              </select>
-            </label>
-            <label>Gehoor
-              <select name="hearing" id="hearingSelect">
-                <option value="goed" ${p.hearing === 'goed' ? 'selected' : ''}>Goed</option>
-                <option value="slechthorend" ${p.hearing === 'slechthorend' ? 'selected' : ''}>Licht slechthorend</option>
-              </select>
-            </label>
-            <label>Zicht
-              <select name="vision" id="visionSelect">
-                <option value="normaal" ${p.vision === 'normaal' ? 'selected' : ''}>Normaal</option>
-                <option value="groot" ${p.vision === 'groot' ? 'selected' : ''}>Extra groot lettertype</option>
-              </select>
-            </label>
-          </div>
-        </section>
-
-        <section class="surface step-panel ${step === 2 ? 'on' : ''}" data-panel="2" id="setup-step-2">
-          <h2>Stap 2 · Pilletjes & medicatie</h2>
-          <label class="toggle-row"><input type="checkbox" name="takesMedication" ${checked(p.takesMedication)}> Neemt de persoon pilletjes / medicatie?</label>
-          <div id="medEditor" class="${p.takesMedication ? '' : 'is-off'}">
-            ${(state.medications || []).map((m, i) => `
-              <div class="med-row" data-med="${i}">
-                <label>Naam <input name="med-name-${i}" value="${escapeHtml(m.name)}"></label>
-                <label>Dosis <input name="med-dose-${i}" value="${escapeHtml(m.dose)}"></label>
-                <label>Tijdstip <input name="med-time-${i}" type="time" value="${escapeHtml(m.time)}"></label>
-                <label>Moment <input name="med-moment-${i}" value="${escapeHtml(m.moment)}"></label>
-                <label class="span2">Instructie <input name="med-instruction-${i}" value="${escapeHtml(m.instruction)}"></label>
-                <button type="button" class="btn-text" data-remove-med="${i}">Verwijderen</button>
-              </div>`).join('')}
-            <button type="button" class="btn-soft" id="addMed">Pilletje toevoegen</button>
-          </div>
-          <label class="toggle-row"><input type="checkbox" name="medReminderOn" ${checked(p.medReminderOn)}> AI-herinnering</label>
-          <label class="toggle-row"><input type="checkbox" name="notifyFamilyIfUnconfirmed" ${checked(p.notifyFamilyIfUnconfirmed)}> Familie verwittigen als niet bevestigd na 60 min</label>
-        </section>
-
-        <section class="surface step-panel ${step === 3 ? 'on' : ''}" data-panel="3" id="setup-step-3">
-          <h2>Stap 3 · Geheugen & vergeetachtigheid</h2>
-          <label>Mate van vergeetachtigheid
-            <select name="forgetfulness" id="forgetSelect">
-              <option value="niet" ${p.forgetfulness === 'niet' ? 'selected' : ''}>Niet vergeetachtig</option>
-              <option value="licht" ${p.forgetfulness === 'licht' ? 'selected' : ''}>Licht vergeetachtig</option>
-              <option value="snel" ${p.forgetfulness === 'snel' ? 'selected' : ''}>Snel vergeetachtig — extra geduld & herhaling</option>
-            </select>
-          </label>
-          <label class="toggle-row"><input type="checkbox" name="antiDuplicate" ${checked(p.antiDuplicate)}> Anti-dubbelbeveiliging</label>
-          <label class="toggle-row"><input type="checkbox" name="dayOverviewRepeat" ${checked(p.dayOverviewRepeat)}> Zachte dagoverzicht-herhaling</label>
-          <label class="toggle-row"><input type="checkbox" name="familySignalRepeats" ${checked(p.familySignalRepeats)}> Discreet familiesignaal bij herhaalde vragen</label>
-          <p class="muted">Dit is dagelijkse geheugensteun, geen medische diagnose.</p>
-        </section>
-
-        <section class="surface step-panel ${step === 4 ? 'on' : ''}" data-panel="4" id="setup-step-4">
-          <h2>Stap 4 · Dagritme, voeding & mobiliteit</h2>
-          <div class="form-grid">
-            <label>Opstaantijd <input name="wakeTime" type="time" value="${escapeHtml(p.wakeTime)}"></label>
-            <label>Slaaptijd <input name="sleepTime" type="time" value="${escapeHtml(p.sleepTime)}"></label>
-            <label>Middagdutje van <input name="napStart" type="time" value="${escapeHtml(p.napStart)}"></label>
-            <label>tot <input name="napEnd" type="time" value="${escapeHtml(p.napEnd)}"></label>
-            <label class="span2">Interesses / hobby’s <input name="hobbies" value="${escapeHtml(p.hobbies)}"></label>
-            <label class="span2">Allergieën <input name="allergies" value="${escapeHtml(p.allergies)}" placeholder="bv. noten"></label>
-          </div>
-          <p class="field-label">Dieet</p>
-          <div class="chip-row">
-            ${['zoutarm', 'lactosevrij', 'suikerarm'].map((d) => `
-              <label class="pill-check"><input type="checkbox" name="diet" value="${d}" ${diet.includes(d) ? 'checked' : ''}> ${d}</label>`).join('')}
-          </div>
-          <label>Mobiliteit
-            <select name="mobility">
-              <option value="te-voet" ${p.mobility === 'te-voet' ? 'selected' : ''}>Zelfstandig te voet</option>
-              <option value="rollator" ${p.mobility === 'rollator' ? 'selected' : ''}>Rollator</option>
-              <option value="rolstoel" ${p.mobility === 'rolstoel' ? 'selected' : ''}>Rolstoel</option>
-              <option value="vervoer" ${p.mobility === 'vervoer' ? 'selected' : ''}>Vervoer nodig bij afspraken</option>
-            </select>
-          </label>
-          <label>Huisnotities <input name="homeNotes" value="${escapeHtml(p.homeNotes)}"></label>
-        </section>
-
-        <section class="surface step-panel ${step === 5 ? 'on' : ''}" data-panel="5" id="setup-step-5">
-          <h2>Stap 5 · Vaste adressen & vertrouwde personen</h2>
-          <div id="trustedList">
-            ${state.trusted.map((t, i) => `
-              <div class="trusted-row" data-trusted="${i}">
-                <label>Rol
-                  <select name="role-${i}">
-                    ${['kapper', 'huisarts', 'apotheek', 'supermarkt', 'klusjesman', 'buur'].map((r) => `<option value="${r}" ${t.role === r ? 'selected' : ''}>${roleLabel(r)}</option>`).join('')}
-                  </select>
-                </label>
-                <label>Naam <input name="name-${i}" value="${escapeHtml(t.name)}"></label>
-                <label>Adres <input name="address-${i}" value="${escapeHtml(t.address)}"></label>
-                <label>Telefoon <input name="phone-${i}" value="${escapeHtml(t.phone)}"></label>
-              </div>`).join('')}
-          </div>
-          <label>Favoriete producten <input name="favoriteProducts" value="${escapeHtml(p.favoriteProducts)}"></label>
-          <button type="button" class="btn-soft" id="addTrusted">Persoon toevoegen</button>
-        </section>
-
-        <section class="surface step-panel ${step === 6 ? 'on' : ''}" data-panel="6" id="setup-step-6">
-          <h2>Stap 6 · Familie, noodcontacten & AI-grenzen</h2>
-          <div class="form-grid">
-            <label>Familiecontact <input name="daughterName" value="${escapeHtml(state.contacts.daughter.name)}"></label>
-            <label>Telefoon <input name="daughterPhone" value="${escapeHtml(state.contacts.daughter.phone)}"></label>
-            <label>Dagoverzicht naar <input name="digestRecipient" value="${escapeHtml(p.digestRecipient)}"></label>
-            <label>Mag goedkeuren <input name="approver" value="${escapeHtml(p.approver)}"></label>
-            <label>Noodcontact <input name="emName" value="${escapeHtml(state.contacts.emergency.name)}"></label>
-            <label>Telefoon noodcontact <input name="emPhone" value="${escapeHtml(state.contacts.emergency.phone)}"></label>
-            <label>Goedkeuringsdrempel (€) <input name="approvalThreshold" type="number" min="0" value="${escapeHtml(p.approvalThreshold)}"></label>
-            <label>Maandbudget (€) <input name="monthlyBudget" type="number" min="0" value="${escapeHtml(p.monthlyBudget)}"></label>
-          </div>
-          <div class="summary-card" id="profileSummary">
-            <b>AI-agent gekoppeld aan leefprofiel</b>
-            <p>${escapeHtml(leefprofielSummary(state).join(' · '))}</p>
-          </div>
-        </section>
-
-        <div class="wizard-nav">
-          <button type="button" class="btn-soft" id="prevStep" ${step === 1 ? 'disabled' : ''}>Vorige</button>
-          <button type="submit" class="btn-ok" id="saveSetup">Bewaren</button>
-          <button type="button" class="btn-soft" id="nextStep" ${step === 6 ? 'disabled' : ''}>Volgende</button>
-        </div>
-      </form>
+      <p class="privacy-note">Gegevens blijven alleen in deze browser. Gebruik bij voorkeur fictieve gegevens.</p>
+      <section class="surface" id="profileOverview">
+        <h2>Opgeslagen antwoorden</h2>
+        <dl class="review-list">
+          <div><dt>Persoon</dt><dd>${escapeHtml(p.fullName)} · ${escapeHtml(p.greeting)} · ${escapeHtml(p.age)} jaar</dd></div>
+          <div><dt>Adres</dt><dd>${escapeHtml(p.address)}, ${escapeHtml(p.city)}</dd></div>
+          <div><dt>Stem & zintuigen</dt><dd>${escapeHtml(p.tone)} · ${escapeHtml(p.speechRate)} · ${escapeHtml(p.hearing)} · ${escapeHtml(p.vision)}</dd></div>
+          <div><dt>Medicatie</dt><dd>${p.takesMedication ? escapeHtml((state.medications || []).map((m) => `${m.name} (${m.dose}, ${m.time})`).join('; ')) : 'Geen medicatie'}</dd></div>
+          <div><dt>Geheugen</dt><dd>${escapeHtml(p.forgetfulness)}</dd></div>
+          <div><dt>Huisarts</dt><dd>${escapeHtml((state.trusted.find((t) => t.role === 'huisarts') || {}).name || 'Niet van toepassing')}</dd></div>
+          <div><dt>Apotheek</dt><dd>${escapeHtml((state.trusted.find((t) => t.role === 'apotheek') || {}).name || 'Niet van toepassing')}</dd></div>
+          <div><dt>Familie</dt><dd>${escapeHtml(state.contacts.family?.name || '')} · ${escapeHtml(state.contacts.family?.phone || '')}</dd></div>
+          <div><dt>Noodcontact</dt><dd>${escapeHtml(state.contacts.emergency?.name || '')}</dd></div>
+          <div><dt>Kapper</dt><dd>${escapeHtml((state.trusted.find((t) => t.role === 'kapper') || {}).name || 'Niet van toepassing')}</dd></div>
+          <div><dt>Supermarkt</dt><dd>${escapeHtml((state.trusted.find((t) => t.role === 'supermarkt') || {}).name || 'Niet van toepassing')}</dd></div>
+          <div><dt>Dagritme</dt><dd>op ${escapeHtml(p.wakeTime)} · slaap ${escapeHtml(p.sleepTime)} · ${escapeHtml(p.mobility)}</dd></div>
+          <div><dt>Dieet</dt><dd>${(p.diet || []).length ? escapeHtml(p.diet.join(', ')) : 'Geen bijzonder dieet'} · allergieën: ${escapeHtml(p.allergies)}</dd></div>
+          <div><dt>Budget</dt><dd>drempel ${euro(p.approvalThreshold)} · maand ${euro(p.monthlyBudget)} · goedkeurder ${escapeHtml(p.approver)}</dd></div>
+        </dl>
+        <button type="button" class="btn-ok" id="editProfile">Profiel aanpassen</button>
+      </section>
+      <p class="sr-only">${escapeHtml(a.fullName)}</p>
     </section>`;
 }
 
 function render() {
-  const view = state.view || 'senior';
+  const complete = isOnboardingComplete(state);
+  const view = complete ? state.view || 'senior' : 'onboarding';
   document.body.dataset.view = view;
-  document.body.classList.toggle('type-xl', state.profile?.vision === 'groot');
+  document.body.classList.toggle('type-xl', complete && state.profile?.vision === 'groot');
   let main = '';
-  if (view === 'family') main = renderFamily();
-  else if (view === 'setup') main = renderSetup();
+  if (!complete) main = renderOnboarding();
+  else if (view === 'family') main = renderFamily();
+  else if (view === 'setup') main = renderProfile();
   else main = renderSenior();
 
   app.innerHTML = `
     <header class="topbar">
       <div class="brand">Elderly Bot</div>
+      ${complete ? `
       <div class="segmented" role="tablist" aria-label="Rol kiezen">
         <button type="button" class="viewbtn" data-view="senior" aria-pressed="${view === 'senior'}">Oudere</button>
         <button type="button" class="viewbtn" data-view="family" aria-pressed="${view === 'family'}">Familie</button>
-        <button type="button" class="viewbtn" data-view="setup" aria-pressed="${view === 'setup'}">Setup</button>
-      </div>
+        <button type="button" class="viewbtn" data-view="setup" aria-pressed="${view === 'setup'}">Profiel</button>
+      </div>` : `<div class="segmented locked" aria-hidden="true"><span>Vragenlijst</span></div>`}
       <div class="top-actions">
         <span class="demo-pill" title="Demo / Simulatie (geen echte AI-tokens)">Demo</span>
         <span class="sr-only">Demo / Simulatie (geen echte AI-tokens)</span>
@@ -516,82 +657,21 @@ function render() {
   renderSpeechChrome();
 }
 
-function collectSetup(fd) {
-  const trusted = state.trusted.map((t, i) => ({
-    ...t,
-    role: String(fd.get('role-' + i) || t.role),
-    name: String(fd.get('name-' + i) || t.name),
-    address: String(fd.get('address-' + i) || t.address),
-    phone: String(fd.get('phone-' + i) || t.phone),
-  }));
-  const medications = (state.medications || []).map((m, i) => ({
-    ...m,
-    name: String(fd.get('med-name-' + i) || m.name),
-    dose: String(fd.get('med-dose-' + i) || m.dose),
-    time: String(fd.get('med-time-' + i) || m.time),
-    moment: String(fd.get('med-moment-' + i) || m.moment),
-    instruction: String(fd.get('med-instruction-' + i) || m.instruction),
-  }));
-  return {
-    profile: {
-      fullName: String(fd.get('fullName') || state.profile.fullName),
-      greeting: String(fd.get('greeting') || state.profile.greeting),
-      age: Number(fd.get('age') || state.profile.age),
-      city: String(fd.get('city') || state.profile.city),
-      address: String(fd.get('address') || state.profile.address),
-      tone: String(fd.get('tone') || state.profile.tone),
-      hearing: String(fd.get('hearing') || state.profile.hearing),
-      vision: String(fd.get('vision') || state.profile.vision),
-      takesMedication: fd.get('takesMedication') === 'on',
-      medReminderOn: fd.get('medReminderOn') === 'on',
-      notifyFamilyIfUnconfirmed: fd.get('notifyFamilyIfUnconfirmed') === 'on',
-      forgetfulness: String(fd.get('forgetfulness') || state.profile.forgetfulness),
-      antiDuplicate: fd.get('antiDuplicate') === 'on',
-      dayOverviewRepeat: fd.get('dayOverviewRepeat') === 'on',
-      familySignalRepeats: fd.get('familySignalRepeats') === 'on',
-      wakeTime: String(fd.get('wakeTime') || state.profile.wakeTime),
-      sleepTime: String(fd.get('sleepTime') || state.profile.sleepTime),
-      napStart: String(fd.get('napStart') || state.profile.napStart),
-      napEnd: String(fd.get('napEnd') || state.profile.napEnd),
-      hobbies: String(fd.get('hobbies') || state.profile.hobbies),
-      allergies: String(fd.get('allergies') || ''),
-      diet: fd.getAll('diet').map(String),
-      mobility: String(fd.get('mobility') || state.profile.mobility),
-      homeNotes: String(fd.get('homeNotes') || state.profile.homeNotes),
-      favoriteProducts: String(fd.get('favoriteProducts') || state.profile.favoriteProducts),
-      digestRecipient: String(fd.get('digestRecipient') || state.profile.digestRecipient),
-      approver: String(fd.get('approver') || state.profile.approver),
-      approvalThreshold: Number(fd.get('approvalThreshold') || state.profile.approvalThreshold),
-      monthlyBudget: Number(fd.get('monthlyBudget') || state.profile.monthlyBudget),
-      linked: true,
-    },
-    trusted,
-    medications,
-    contacts: {
-      daughter: { ...state.contacts.daughter, name: String(fd.get('daughterName') || state.contacts.daughter.name), phone: String(fd.get('daughterPhone') || state.contacts.daughter.phone) },
-      emergency: { ...state.contacts.emergency, name: String(fd.get('emName') || state.contacts.emergency.name), phone: String(fd.get('emPhone') || state.contacts.emergency.phone) },
-    },
-  };
-}
-
-function saveSetupFromForm() {
-  const form = document.getElementById('setupForm');
-  if (!form) return;
-  const fd = new FormData(form);
-  state = applyLeefprofiel(state, collectSetup(fd));
-  persist();
+function openResetConfirm() {
+  modalRoot.hidden = false;
+  modalRoot.innerHTML = `
+    <div class="modal-backdrop" data-close-reset="1"></div>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="resetTitle">
+      <h2 id="resetTitle">Demo resetten?</h2>
+      <p class="em-lead">Alle antwoorden in deze browser worden gewist. U begint opnieuw met een lege vragenlijst.</p>
+      <button type="button" class="btn-ok" id="confirmReset">Ja, resetten</button>
+      <button type="button" class="btn-soft" data-close-reset="1">Annuleren</button>
+    </div>`;
 }
 
 function bind() {
   app.querySelectorAll('.viewbtn').forEach((btn) => btn.addEventListener('click', () => setView(btn.dataset.view)));
-  document.getElementById('resetBtn')?.addEventListener('click', () => {
-    stopSpeaking();
-    state = clearState();
-    persist();
-    closeEmergencyModal();
-    render();
-    toast('Demo is teruggezet.');
-  });
+  document.getElementById('resetBtn')?.addEventListener('click', openResetConfirm);
 
   document.getElementById('speechBtn')?.addEventListener('click', onSpeechButton);
   document.getElementById('muteBtn')?.addEventListener('click', () => {
@@ -648,71 +728,109 @@ function bind() {
       title: String(fd.get('title') || '').trim(),
       who: String(fd.get('who') || '').trim(),
       at: local ? new Date(local).toISOString() : new Date().toISOString(),
+      kind: 'bezoek',
     });
     persist();
     render();
   });
 
-  app.querySelectorAll('[data-step]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      saveSetupFromForm();
-      state = { ...state, setupStep: Number(btn.dataset.step) };
+  const form = document.getElementById('onboardForm');
+  form?.addEventListener('input', () => saveOnboardProgress());
+  form?.addEventListener('change', () => {
+    const nextAnswers = collectOnboardForm();
+    saveOnboardProgress(nextAnswers);
+    const stepId = ONBOARDING_STEPS[state.onboarding?.step || 0]?.id;
+    if (['medicatie', 'aanbieders', 'dagritme', 'zorg'].includes(stepId)) render();
+  });
+  form?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const nextAnswers = collectOnboardForm();
+    const step = Number(state.onboarding?.step) || 0;
+    const stepId = ONBOARDING_STEPS[step].id;
+    if (stepId !== 'overzicht') {
+      const check = validateStep(nextAnswers, stepId);
+      if (!check.ok) {
+        stepErrors = check.errors;
+        saveOnboardProgress(nextAnswers);
+        render();
+        return;
+      }
+      stepErrors = [];
+      state = { ...state, onboarding: { ...state.onboarding, answers: nextAnswers, step: step + 1, complete: false } };
       persist();
       render();
-      document.getElementById('setup-step-' + state.setupStep)?.scrollIntoView({ block: 'start' });
-    });
-  });
-  document.getElementById('prevStep')?.addEventListener('click', () => {
-    saveSetupFromForm();
-    state = { ...state, setupStep: Math.max(1, (state.setupStep || 1) - 1) };
+      return;
+    }
+    const check = validateAll(nextAnswers);
+    if (!check.ok) {
+      stepErrors = check.errors;
+      saveOnboardProgress(nextAnswers);
+      render();
+      return;
+    }
+    stepErrors = [];
+    state = applyOnboardingAnswers(state, nextAnswers, { complete: true });
     persist();
     render();
+    toast('Profiel bewaard in deze browser.');
   });
-  document.getElementById('nextStep')?.addEventListener('click', () => {
-    saveSetupFromForm();
-    state = { ...state, setupStep: Math.min(6, (state.setupStep || 1) + 1) };
-    persist();
-    render();
-  });
-  document.getElementById('addTrusted')?.addEventListener('click', () => {
-    saveSetupFromForm();
-    state = { ...state, trusted: [...state.trusted, { id: 't-' + Date.now(), role: 'buur', name: '', address: '', phone: '' }] };
-    persist();
-    render();
-  });
-  document.getElementById('addMed')?.addEventListener('click', () => {
-    saveSetupFromForm();
+  document.getElementById('onboardBack')?.addEventListener('click', () => {
+    const nextAnswers = collectOnboardForm();
+    stepErrors = [];
     state = {
       ...state,
-      medications: [...(state.medications || []), { id: 'med-' + Date.now(), name: '', dose: '1', time: '08:00', moment: 'bij ontbijt', instruction: '' }],
+      onboarding: { ...state.onboarding, answers: nextAnswers, step: Math.max(0, (state.onboarding?.step || 0) - 1), complete: false },
     };
     persist();
     render();
   });
+  document.getElementById('addMed')?.addEventListener('click', () => {
+    const nextAnswers = collectOnboardForm();
+    nextAnswers.medications = [...(nextAnswers.medications || []), { name: '', dose: '', time: '', moment: '', instruction: '' }];
+    saveOnboardProgress(nextAnswers);
+    render();
+  });
   app.querySelectorAll('[data-remove-med]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      saveSetupFromForm();
-      const idx = Number(btn.dataset.removeMed);
-      state = { ...state, medications: state.medications.filter((_, i) => i !== idx) };
-      persist();
+      const nextAnswers = collectOnboardForm();
+      nextAnswers.medications = (nextAnswers.medications || []).filter((_, i) => i !== Number(btn.dataset.removeMed));
+      if (!nextAnswers.medications.length) nextAnswers.medications = [{ name: '', dose: '', time: '', moment: '', instruction: '' }];
+      saveOnboardProgress(nextAnswers);
       render();
     });
   });
-  document.getElementById('setupForm')?.addEventListener('submit', (e) => {
-    e.preventDefault();
-    saveSetupFromForm();
+  document.getElementById('editProfile')?.addEventListener('click', () => {
+    state = {
+      ...state,
+      view: 'onboarding',
+      onboarding: {
+        complete: false,
+        editing: true,
+        step: 0,
+        answers: profileToAnswers(state),
+      },
+    };
+    persist();
     render();
-    toast('Leefprofiel bewaard. Alles is meteen gekoppeld.');
   });
 }
 
 modalRoot.addEventListener('click', (e) => {
   const t = e.target;
   if (!(t instanceof Element)) return;
-  if (t.closest('[data-close-em]')) closeEmergencyModal();
+  if (t.closest('[data-close-em]') || t.closest('[data-close-reset]')) closeEmergencyModal();
   if (t.closest('#bel112')) notifyEmergency('112');
   if (t.closest('#alarmCentre')) notifyEmergency('alarm');
   if (t.closest('#notifyFamily')) notifyEmergency('family');
+  if (t.closest('#confirmReset')) {
+    stopSpeaking();
+    state = clearState();
+    persist();
+    closeEmergencyModal();
+    stepErrors = [];
+    render();
+    toast('Demo is teruggezet.');
+  }
 });
 
 render();

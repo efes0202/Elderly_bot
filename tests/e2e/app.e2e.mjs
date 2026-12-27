@@ -1,4 +1,4 @@
-// Headless Chromium e2e: clean UI, meds, a11y sync, 3 views, mobile, screenshots.
+// Headless Chromium e2e: onboarding gate, persistence, profile, mobile.
 import { spawn } from 'node:child_process';
 import http from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -49,7 +49,7 @@ async function waitForDebugger() {
   for (let i = 0; i < 50; i++) {
     try {
       const res = await fetch(`http://127.0.0.1:${dbgPort}/json/version`);
-      if (res.ok) return res.json();
+      if (res.ok) return;
     } catch { /* retry */ }
     await sleep(100);
   }
@@ -85,7 +85,6 @@ async function connectPage() {
     if (pageInfo) break;
     await sleep(100);
   }
-  if (!pageInfo) throw new Error('geen Chrome-pagina gevonden');
   const pageWs = new WebSocket(pageInfo.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
     pageWs.addEventListener('open', resolve);
@@ -97,6 +96,21 @@ async function connectPage() {
 let pass = 0, fail = 0;
 const ok = (c, n) => { if (c) { pass++; console.log('  ✓ ' + n); } else { fail++; console.log('  ✗ ' + n); } };
 const errors = [];
+
+const FILL = `
+window.setVal = (name, value) => {
+  const el = document.querySelector('[name="' + name + '"]');
+  if (!el) return;
+  el.value = value;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+};
+window.pick = (name, value) => {
+  const el = document.querySelector('input[name="' + name + '"][value="' + value + '"]');
+  if (!el) return;
+  el.checked = true;
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+};
+`;
 
 try {
   const { page } = await connectPage();
@@ -117,8 +131,8 @@ try {
   async function goto(url) {
     await page.send('Page.navigate', { url });
     await sleep(500);
-    for (let i = 0; i < 30; i++) {
-      if (await evaluate('document.readyState === "complete" && !!document.querySelector(".viewbtn")')) return;
+    for (let i = 0; i < 40; i++) {
+      if (await evaluate('document.readyState === "complete" && (!!document.getElementById("onboardForm") || !!document.querySelector(".viewbtn"))')) return;
       await sleep(100);
     }
     throw new Error('page did not become ready');
@@ -130,6 +144,10 @@ try {
   async function setViewport(width, height, mobile = false) {
     await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
   }
+  async function next() {
+    await evaluate('document.getElementById("onboardForm").requestSubmit()');
+    await sleep(120);
+  }
 
   await setViewport(1280, 1024, false);
   await goto(BASE);
@@ -137,98 +155,162 @@ try {
   await goto(BASE);
 
   ok(await evaluate('document.documentElement.lang === "nl-BE"'), 'taal nl-BE');
-  ok(await evaluate('!!document.getElementById("speechBtn")'), 'spraakknop');
-  ok(await evaluate('document.getElementById("sosBtn")?.innerText.includes("Bel 112")'), 'noodknop 112');
-  ok(await evaluate('document.body.innerText.includes("Demo")'), 'demo-pil');
-  ok(await evaluate('!document.querySelector(".fictionbar") && !document.querySelector(".demobar")'), 'geen dubbele kop of gele balk');
-  ok(await evaluate('!!document.getElementById("medPrompt")'), 'medicatieprompt op oudere-scherm');
-  await shot('01_oudere_clean.png');
+  ok(await evaluate('!!document.getElementById("onboardForm")'), 'vragenlijst zichtbaar');
+  ok(await evaluate('!document.getElementById("speechBtn") && !document.querySelector("[data-view=family]")'), 'app blijft dicht');
+  ok(await evaluate('document.body.innerText.includes("alleen in deze browser")'), 'privacyzin');
+  ok(await evaluate('document.querySelector("input[name=fullName]")?.value === ""'), 'geen vooringevulde naam');
+  ok(await evaluate('![...document.querySelectorAll("input[type=radio]")].some(i => i.checked)'), 'geen voorselectie');
+  await shot('01_onboarding_start.png');
 
-  await evaluate('document.getElementById("medTaken").click()');
-  await sleep(150);
-  ok(await evaluate('document.getElementById("subtitle").innerText.includes("pilletjes heeft genomen")'), 'pilletjes bevestigd');
+  await next();
+  ok(await evaluate('!!document.getElementById("formErrors")'), 'validatie blokkeert lege stap');
 
-  await evaluate('document.querySelector("[data-scenario=boodschappen]").click()');
-  await sleep(150);
-  ok(await evaluate('!!document.getElementById("btnJa") && !!document.getElementById("btnNee")'), 'Ja/Nee na boodschappen');
-  ok(await evaluate('document.getElementById("subtitle").innerText.includes("zoutarm")'), 'dieet zichtbaar bij boodschappen');
-  await evaluate('document.getElementById("btnJa").click()');
-  await sleep(120);
-  await evaluate('document.querySelector("[data-scenario=boodschappen]").click()');
-  await sleep(120);
-  ok(await evaluate('document.getElementById("subtitle").innerText.includes("staan vanochtend al op uw lijstje")'), 'anti-duplicaat');
-  await evaluate('document.getElementById("btnNee").click()');
+  await evaluate(`${FILL}
+    setVal('fullName', 'Maria Peeters');
+    setVal('greeting', 'mevrouw Peeters');
+    setVal('age', '81');
+    setVal('city', 'Berchem, Antwerpen');
+    setVal('address', 'Gitschotellei 12');
+  `);
+  await next();
+  ok(await evaluate('document.body.innerText.includes("Stem")'), 'stap zintuigen');
 
-  await evaluate('document.querySelector("[data-scenario=vergeten]").click()');
+  await evaluate(`${FILL}
+    pick('tone', 'warm'); pick('speechRate', 'rustig'); pick('hearing', 'slechthorend'); pick('vision', 'normaal');
+  `);
   await sleep(80);
-  const a1 = await evaluate('document.getElementById("subtitle").innerText');
-  await evaluate('document.querySelector("[data-scenario=vergeten]").click()');
-  await sleep(80);
-  const a2 = await evaluate('document.getElementById("subtitle").innerText');
-  ok(a1 === a2 && /Sofie komt/.test(a1), 'zelfde geduldige antwoord');
+  await next();
 
-  await evaluate('document.getElementById("sosBtn").click()');
-  await sleep(80);
-  ok(await evaluate('document.getElementById("bel112")?.textContent.includes("Bel 112")'), 'noodmodal');
-  await evaluate('document.querySelector("[data-close-em]").click()');
+  await evaluate(`${FILL} pick('takesMedication', 'ja'); `);
+  await sleep(100);
+  await evaluate(`${FILL}
+    setVal('med-name-0', 'Bloeddruk');
+    setVal('med-dose-0', '1 tablet');
+    setVal('med-time-0', '08:00');
+    pick('medReminderOn', 'ja');
+    pick('notifyFamilyIfUnconfirmed', 'ja');
+  `);
+  await shot('02_onboarding_medicatie.png');
+  await next();
 
-  await evaluate('document.querySelector("[data-view=family]").click()');
-  await sleep(150);
-  ok(await evaluate('document.body.innerText.includes("Goedkeuren")'), 'familieportaal');
-  ok(await evaluate('document.getElementById("medToday")?.innerText.includes("Genomen")'), 'medicatie vandaag genomen');
-  ok(await evaluate('document.body.innerText.includes("€ 64,00") || document.body.innerText.includes("€ 64")'), 'goedkeuring > €40');
-  await shot('02_familie_clean.png');
+  await evaluate(`${FILL}
+    pick('forgetfulness', 'licht');
+    pick('antiDuplicate', 'ja');
+    pick('dayOverviewRepeat', 'ja');
+    pick('familySignalRepeats', 'ja');
+  `);
+  await next();
+
+  await evaluate(`${FILL}
+    pick('gpMode', 'ja');
+  `);
+  await sleep(80);
+  await evaluate(`${FILL}
+    setVal('gpName', 'Dr. De Smet');
+    pick('pharmacyMode', 'nvt');
+  `);
+  await sleep(80);
+  await next();
+
+  await evaluate(`${FILL}
+    setVal('familyName', 'Sofie Peeters');
+    setVal('familyRelation', 'dochter');
+    setVal('familyPhone', '0470 00 00 01');
+    setVal('emergencyName', 'Rita Vermeulen');
+    setVal('emergencyRelation', 'buurvrouw');
+    setVal('emergencyPhone', '0470 00 00 02');
+  `);
+  await next();
+
+  await evaluate(`${FILL}
+    pick('hairdresserMode', 'ja');
+    pick('supermarketMode', 'ja');
+    pick('handymanMode', 'nvt');
+    pick('neighborMode', 'nvt');
+  `);
+  await sleep(100);
+  await evaluate(`${FILL}
+    setVal('hairdresserName', 'Salon Lut');
+    setVal('supermarketName', 'Buurtwinkel');
+    setVal('favoriteProducts', 'brood, melk');
+  `);
+  await next();
+
+  await evaluate(`${FILL}
+    setVal('wakeTime', '07:30');
+    setVal('sleepTime', '22:00');
+    setVal('napStart', '13:30');
+    setVal('napEnd', '15:00');
+    setVal('hobbies', 'tuinieren');
+    pick('dietChoice', 'ja');
+  `);
+  await sleep(80);
+  await evaluate(`
+    const zout = document.querySelector('input[name=diet][value=zoutarm]');
+    if (zout) { zout.checked = true; zout.dispatchEvent(new Event('change', { bubbles: true })); }
+    window.setVal('allergies', 'geen');
+    const mob = document.querySelector('input[name=mobility][value=rollator]');
+    if (mob) { mob.checked = true; mob.dispatchEvent(new Event('change', { bubbles: true })); }
+    window.setVal('homeNotes', 'geen');
+  `);
+  await next();
+
+  await evaluate(`${FILL}
+    setVal('approvalThreshold', '40');
+    setVal('monthlyBudget', '250');
+    setVal('approverName', 'Sofie Peeters');
+    pick('familySeesMeds', 'ja');
+    pick('familySeesAgenda', 'ja');
+    pick('familySeesSpending', 'ja');
+    pick('familySeesMemory', 'ja');
+  `);
+  await next();
+  ok(await evaluate('!!document.getElementById("reviewCard")'), 'eindoverzicht');
+  await shot('03_onboarding_overzicht.png');
+
+  await evaluate('location.reload()');
+  await sleep(500);
+  ok(await evaluate('!!document.getElementById("reviewCard") || document.body.innerText.includes("Overzicht")'), 'voortgang blijft na herladen');
+
+  await next();
+  ok(await evaluate('!!document.getElementById("speechBtn")'), 'app opent na volledig profiel');
+  ok(await evaluate('document.querySelector(".hello")?.innerText.includes("mevrouw Peeters")'), 'begroeting uit profiel');
+  ok(await evaluate('!!document.getElementById("medPrompt")'), 'medicatie uit profiel');
+
+  await evaluate('location.reload()');
+  await sleep(500);
+  ok(await evaluate('!!document.getElementById("speechBtn") && !document.getElementById("onboardForm")'), 'terugkerende bezoeker gaat meteen de app in');
 
   await evaluate('document.querySelector("[data-view=setup]").click()');
-  await sleep(150);
-  ok(await evaluate('document.body.innerText.includes("Leefprofiel")'), 'setup');
-  await evaluate('document.querySelector("[data-step=\\"2\\"]").click()');
   await sleep(120);
-  ok(await evaluate('document.body.innerText.includes("Pilletjes") && [...document.querySelectorAll("input")].some(i => (i.value||"").includes("Lisinopril"))'), 'setup pilletjes');
-  await evaluate('document.querySelector("[data-step=\\"3\\"]").click()');
-  await sleep(80);
-  ok(await evaluate('document.body.innerText.includes("vergeetachtig")'), 'setup geheugen');
-  await evaluate('document.querySelector("[data-step=\\"2\\"]").click()');
+  ok(await evaluate('document.getElementById("profileOverview")?.innerText.includes("Maria Peeters")'), 'profieloverzicht');
+  await evaluate('document.getElementById("editProfile").click()');
   await sleep(120);
-  await setViewport(1280, 1400, false);
-  await evaluate('document.getElementById("setup-step-2")?.scrollIntoView({block:"start"})');
-  await sleep(80);
-  await shot('03_setup_pilletjes_geheugen.png');
-  await setViewport(1280, 1024, false);
-
-  await evaluate('document.querySelector("[data-step=\\"1\\"]").click()');
-  await sleep(80);
-  await evaluate(`
-    document.querySelector('input[name=greeting]').value = 'Maria';
-    document.getElementById('visionSelect').value = 'groot';
-    document.getElementById('hearingSelect').value = 'slechthorend';
-    document.getElementById('setupForm').requestSubmit();
-  `);
-  await sleep(120);
-  await evaluate('document.querySelector("[data-step=\\"5\\"]").click()');
-  await sleep(80);
-  await evaluate(`
-    const kapper = [...document.querySelectorAll('#trustedList .trusted-row')].find(r => r.querySelector('select').value === 'kapper');
-    kapper.querySelector('input[name^=name-]').value = 'Salon An';
-    document.getElementById('setupForm').requestSubmit();
-  `);
-  await sleep(120);
+  await evaluate(`${FILL} setVal('greeting', 'Maria'); `);
+  for (let i = 0; i < 9; i++) await next();
+  await next();
   await evaluate('document.querySelector("[data-view=senior]").click()');
   await sleep(120);
-  ok(await evaluate('document.querySelector(".hello")?.innerText.includes("Maria")'), 'aanspreekvorm live');
-  ok(await evaluate('document.body.classList.contains("type-xl")'), 'extra groot lettertype live');
+  ok(await evaluate('document.querySelector(".hello")?.innerText.includes("Maria")'), 'profielwijziging zichtbaar in app');
+
   await evaluate('document.querySelector("[data-scenario=afspraak]").click()');
   await sleep(120);
-  ok(await evaluate('document.getElementById("subtitle").innerText.includes("Salon An")'), 'kapper live');
+  ok(await evaluate('document.getElementById("subtitle").innerText.includes("Salon Lut")'), 'kapper uit profiel');
+
+  await evaluate('localStorage.setItem("elderly_bot_demo_v2", JSON.stringify({ version: 2, profile: { fullName: "Oud" } }))');
+  await evaluate('localStorage.removeItem("elderly_bot_demo_v3")');
+  await goto(BASE);
+  ok(await evaluate('!!document.getElementById("onboardForm")'), 'oude demo moet opnieuw de vragenlijst invullen');
 
   await setViewport(390, 844, true);
+  await evaluate('localStorage.clear()');
+  await goto(BASE);
+  ok(await evaluate('!!document.getElementById("onboardForm") && !!document.getElementById("sosBtn")'), 'mobiele vragenlijst');
+  await shot('04_onboarding_mobiel.png');
+
   await evaluate('document.getElementById("resetBtn").click()');
-  await sleep(2600);
-  await evaluate('document.querySelector("[data-view=senior]").click()');
-  await sleep(100);
-  ok(await evaluate('!!document.getElementById("sosBtn") && !!document.getElementById("speechBtn")'), 'mobiele oudere-weergave');
-  ok(await evaluate('!!document.getElementById("medPrompt") && document.getElementById("sosBtn").innerText.includes("Bel 112")'), 'mobiel medicatie en 112');
-  await shot('04_mobiel_clean.png');
+  await sleep(80);
+  ok(await evaluate('!!document.getElementById("confirmReset")'), 'reset vraagt bevestiging');
 
   ok(errors.length === 0, 'geen consolefouten (' + errors.join(' | ') + ')');
 } catch (err) {

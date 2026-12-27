@@ -8,7 +8,6 @@ export const EMERGENCY = Object.freeze({
   telHref: 'tel:112',
   alarmCentreLabel: 'Simulatie: erkend alarmcentrale (niet actief in deze demo)',
   disclaimer: EMERGENCY_DISCLAIMER,
-  notifyLabels: Object.freeze(['Sofie Peeters', 'vast noodcontact']),
 });
 
 export function isEmergencyUtterance(text) {
@@ -25,15 +24,17 @@ export function isEmergencyUtterance(text) {
 }
 
 export function emergencyModalModel(state) {
-  const daughter = state?.contacts?.daughter?.name || EMERGENCY.notifyLabels[0];
-  const fixed = state?.contacts?.emergency?.name || EMERGENCY.notifyLabels[1];
+  const family = state?.contacts?.family?.name || state?.contacts?.daughter?.name || 'familiecontact';
+  const fixed = state?.contacts?.emergency?.name || 'vast noodcontact';
+  const senior = state?.profile?.fullName || 'de oudere';
   return {
     title: EMERGENCY.title,
     primaryLabel: EMERGENCY.primaryLabel,
     telHref: EMERGENCY.telHref,
     alarmCentreLabel: EMERGENCY.alarmCentreLabel,
     disclaimer: EMERGENCY_DISCLAIMER,
-    notify: [daughter, fixed],
+    notify: [family, fixed],
+    senior,
     outsideAi: true,
   };
 }
@@ -46,7 +47,7 @@ export function buildEmergencyFeedItem(state, now = new Date()) {
     kind: 'nood',
     title: 'Noodknop gebruikt',
     detail:
-      'Maria opende de noodknop. Eerst Bel 112. Daarna verwittigd: ' +
+      `${model.senior} opende de noodknop. Eerst Bel 112. Daarna verwittigd: ` +
       model.notify.join(' en ') +
       '. ' +
       EMERGENCY_DISCLAIMER +
