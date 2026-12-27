@@ -1,123 +1,167 @@
-/** Optionele Supabase-sync. Zonder URL en anon key blijft alles lokaal. */
+/** Optionele Supabase-sync. Zonder centrale configuratie blijft alles lokaal. */
 
-import { ELDY_CONFIG, supabaseReady } from './config.js';
+import { resolvedConfig, supabaseHeaders, supabaseReady } from './config.js';
+import { mergeHousehold } from './merge.js';
 
-const CONFIG_KEY = 'eldy_supabase_config';
-const TOKEN_KEY = 'eldy_pairing_token';
-
-export function readStoredConfig() {
-  try {
-    const raw = localStorage.getItem(CONFIG_KEY);
-    if (!raw) return { supabaseUrl: '', supabaseAnonKey: '' };
-    const parsed = JSON.parse(raw);
-    return {
-      supabaseUrl: String(parsed.supabaseUrl || '').trim(),
-      supabaseAnonKey: String(parsed.supabaseAnonKey || '').trim(),
-    };
-  } catch {
-    return { supabaseUrl: '', supabaseAnonKey: '' };
-  }
-}
-
-export function activeConfig() {
-  const stored = readStoredConfig();
-  return {
-    supabaseUrl: stored.supabaseUrl || ELDY_CONFIG.supabaseUrl,
-    supabaseAnonKey: stored.supabaseAnonKey || ELDY_CONFIG.supabaseAnonKey,
-  };
-}
+const OWNER_KEY = 'eldy_owner_token';
+const REVISION_KEY = 'eldy_owner_revision';
 
 export function syncConfigured() {
-  const cfg = activeConfig();
-  return Boolean(cfg.supabaseUrl && cfg.supabaseAnonKey) || supabaseReady();
+  return supabaseReady();
 }
 
-export function saveStoredConfig(supabaseUrl, supabaseAnonKey) {
-  const next = {
-    supabaseUrl: String(supabaseUrl || '').trim().replace(/\/$/, ''),
-    supabaseAnonKey: String(supabaseAnonKey || '').trim(),
-  };
-  localStorage.setItem(CONFIG_KEY, JSON.stringify(next));
-  return next;
+function randomToken() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function pairingToken() {
+export function ownerToken() {
   try {
-    const existing = localStorage.getItem(TOKEN_KEY);
+    const existing = localStorage.getItem(OWNER_KEY);
     if (existing && existing.length >= 32) return existing;
-    const bytes = new Uint8Array(24);
-    crypto.getRandomValues(bytes);
-    const token = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
-    localStorage.setItem(TOKEN_KEY, token);
+    const token = randomToken();
+    localStorage.setItem(OWNER_KEY, token);
     return token;
   } catch {
     return '';
   }
 }
 
-export function rememberPairingToken(token) {
-  const clean = String(token || '').trim();
-  if (!/^[A-Za-z0-9_-]{32,}$/.test(clean)) return false;
-  localStorage.setItem(TOKEN_KEY, clean);
-  return true;
+export function newLinkToken() {
+  return randomToken();
 }
 
-export function pairingUrl(token = pairingToken()) {
+export function storedRevision() {
+  const n = Number(localStorage.getItem(REVISION_KEY) || 0);
+  return Number.isFinite(n) ? n : 0;
+}
+
+export function rememberRevision(revision) {
+  localStorage.setItem(REVISION_KEY, String(revision || 0));
+}
+
+export function guestLink(search = window.location.search) {
+  const params = new URLSearchParams(search);
+  const family = params.get('familie');
+  const friend = params.get('vriend');
+  if (family) return { role: 'family', token: family };
+  if (friend) return { role: 'friend', token: friend };
+  return null;
+}
+
+export function linkUrl(role, token) {
   const url = new URL(window.location.href);
-  url.searchParams.set('eldy', token);
+  url.search = '';
+  url.searchParams.set(role === 'family' ? 'familie' : 'vriend', token);
   return url.toString();
 }
 
 async function rpc(name, body) {
-  const cfg = activeConfig();
-  if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) {
-    return { ok: false, skipped: true };
-  }
+  const cfg = resolvedConfig();
+  if (!cfg.supabaseUrl || !cfg.supabaseKey) return { ok: false, skipped: true };
   const res = await fetch(`${cfg.supabaseUrl}/rest/v1/rpc/${name}`, {
     method: 'POST',
-    headers: {
-      apikey: cfg.supabaseAnonKey,
-      Authorization: `Bearer ${cfg.supabaseAnonKey}`,
-      'Content-Type': 'application/json',
-    },
+    headers: supabaseHeaders(cfg.supabaseKey),
     body: JSON.stringify(body),
   });
-  if (!res.ok) {
-    const detail = await res.text();
-    return { ok: false, error: detail || res.statusText };
-  }
   const text = await res.text();
+  if (!res.ok) return { ok: false, error: text || res.statusText };
   return { ok: true, data: text ? JSON.parse(text) : null };
 }
 
-export async function pushState(state) {
+export async function pushOwnerState(state) {
   if (!syncConfigured()) return { ok: false, skipped: true };
-  const token = pairingToken();
+  const token = ownerToken();
   if (!token) return { ok: false, skipped: true };
   try {
-    return await rpc('eldy_save_state', { p_token: token, p_state: state });
+    const result = await rpc('eldy_owner_save', {
+      p_token: token,
+      p_state: state,
+      p_revision: storedRevision(),
+    });
+    if (!result.ok) return result;
+    rememberRevision(result.data?.revision || storedRevision());
+    return { ok: true, revision: result.data?.revision, state: result.data?.state, conflict: !!result.data?.conflict };
   } catch (err) {
     return { ok: false, error: String(err) };
   }
 }
 
-export async function pullState() {
+export async function pullOwnerState() {
   if (!syncConfigured()) return { ok: false, skipped: true };
-  const token = pairingToken();
+  const token = ownerToken();
   if (!token) return { ok: false, skipped: true };
   try {
-    const result = await rpc('eldy_load_state', { p_token: token });
+    const result = await rpc('eldy_owner_load', { p_token: token });
     if (!result.ok) return result;
-    return { ok: true, state: result.data };
+    if (!result.data) return { ok: true, state: null, revision: 0 };
+    rememberRevision(result.data.revision || 0);
+    return { ok: true, state: result.data.state, revision: result.data.revision };
   } catch (err) {
     return { ok: false, error: String(err) };
   }
+}
+
+export async function syncOwner(localState) {
+  const pulled = await pullOwnerState();
+  if (!pulled.ok) return pulled;
+  const merged = pulled.state ? mergeHousehold(localState, pulled.state) : localState;
+  const pushed = await pushOwnerState(merged);
+  if (!pushed.ok) return { ...pushed, state: merged };
+  return { ok: true, state: pushed.state || merged, revision: pushed.revision, conflict: pushed.conflict };
+}
+
+export async function createAccessLink(role, friendId, label) {
+  const linkToken = newLinkToken();
+  const result = await rpc('eldy_create_link', {
+    p_owner_token: ownerToken(),
+    p_link_token: linkToken,
+    p_role: role,
+    p_friend_id: friendId || '',
+    p_label: label || '',
+  });
+  if (!result.ok) return result;
+  return { ok: true, id: result.data?.id, token: linkToken, url: linkUrl(role, linkToken) };
+}
+
+export async function listAccessLinks() {
+  return rpc('eldy_list_links', { p_owner_token: ownerToken() });
+}
+
+export async function revokeAccessLink(id) {
+  return rpc('eldy_revoke_link', { p_owner_token: ownerToken(), p_link_id: id });
+}
+
+export async function loadGuest(guest) {
+  if (!guest) return { ok: false, skipped: true };
+  const name = guest.role === 'family' ? 'eldy_family_load' : 'eldy_friend_load';
+  return rpc(name, { p_token: guest.token });
+}
+
+export async function guestAction(guest, action, payload = {}) {
+  if (guest.role === 'family' && action === 'message') {
+    return rpc('eldy_family_message', { p_token: guest.token, p_text: payload.text });
+  }
+  if (guest.role === 'family' && action === 'decide') {
+    return rpc('eldy_family_decide', { p_token: guest.token, p_approval_id: payload.id, p_decision: payload.decision });
+  }
+  if (guest.role === 'friend' && action === 'accept') {
+    return rpc('eldy_friend_accept', { p_token: guest.token });
+  }
+  if (guest.role === 'friend' && action === 'message') {
+    return rpc('eldy_friend_message', { p_token: guest.token, p_text: payload.text });
+  }
+  if (guest.role === 'friend' && action === 'respond') {
+    return rpc('eldy_friend_respond', { p_token: guest.token, p_request_id: payload.id, p_answer: payload.answer });
+  }
+  return { ok: false, error: 'onbekende actie' };
 }
 
 export function syncStatusText(last) {
-  if (!syncConfigured()) return 'Alleen in deze browser. Supabase is nog niet gekoppeld.';
-  if (!last) return 'Supabase gekoppeld. Lokale gegevens blijven de basis.';
-  if (last.skipped) return 'Alleen in deze browser. Supabase is nog niet gekoppeld.';
-  if (last.ok) return 'Laatst bewaard in Supabase en in deze browser.';
-  return 'Supabase was niet bereikbaar. De gegevens blijven in deze browser.';
+  if (!syncConfigured()) return 'Gegevens blijven in deze browser.';
+  if (!last) return 'Berichten worden gedeeld met gekoppelde toestellen.';
+  if (last.skipped) return 'Gegevens blijven in deze browser.';
+  if (last.ok) return 'Bijgewerkt.';
+  return 'Even geen verbinding. De gegevens blijven in deze browser.';
 }

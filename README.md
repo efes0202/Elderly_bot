@@ -28,9 +28,9 @@ node tests/e2e/app.e2e.mjs
 Eldy werkt zonder Supabase. Gegevens blijven dan in de browser.
 
 1. Open de Supabase SQL Editor.
-2. Plak de volledige inhoud van `supabase/eldy_schema.sql` en voer die uit. Het bestand is idempotent en maakt alleen tabellen en functies met het voorvoegsel `eldy_`.
-3. Open Eldy, ga naar Profiel, en plak de Project URL en de anon public key. Gebruik nooit de service role key.
-4. De koppelcode op dat scherm opent hetzelfde huishouden op een tweede toestel.
+2. Plak de volledige inhoud van `supabase/eldy_schema.sql` en voer die uit. Het bestand is idempotent en maakt alleen objecten met het voorvoegsel `eldy_`.
+3. Vul de Project URL en de anon key of de nieuwe publishable key één keer in `js/config.js`. Gebruik nooit de service role key.
+4. Familie en vrienden openen daarna hun eigen link. Die link kan worden ingetrokken. Een tweede toestel hoeft de databasegegevens niet opnieuw in te vullen.
 
 ## GitHub Pages
 

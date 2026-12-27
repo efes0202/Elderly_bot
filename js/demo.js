@@ -37,7 +37,8 @@ function withEmail(entry) {
 
 export function startDemoPersona(now = new Date()) {
   let state = applyOnboardingAnswers(createInitialState(now), demoAnswers(), { complete: true, now });
-  state.version = 4;
+  state.version = 5;
+  state.requests = [];
   state.demoPersona = true;
   state.profile.demoPersona = true;
   state.trusted = (state.trusted || []).map(withEmail);
@@ -93,7 +94,8 @@ export function startDemoPersona(now = new Date()) {
 
 export function ensureSocialState(state) {
   const next = { ...state };
-  next.version = 4;
+  next.version = 5;
+  next.requests = Array.isArray(next.requests) ? next.requests : [];
   next.friends = Array.isArray(next.friends) ? next.friends : [];
   next.friendMessages = Array.isArray(next.friendMessages) ? next.friendMessages : [];
   next.familyMessages = Array.isArray(next.familyMessages) ? next.familyMessages : [];

@@ -22,7 +22,7 @@ import {
   upsertCalendarEvent,
 } from './engine.js';
 import { startDemoPersona } from './demo.js';
-import { buildEmailDraft, draftStatusText, TEST_INBOX } from './mail.js';
+import { draftForState, draftStatusText } from './mail.js';
 import {
   emptyAnswers,
   isOnboardingComplete,
@@ -34,15 +34,17 @@ import {
 import { emergencyModalModel, buildEmergencyFeedItem, EMERGENCY_DISCLAIMER } from './emergency.js';
 import { speakDutch, startListening, stopSpeaking, recognitionSupported } from './speech.js';
 import { ensureSocialState } from './demo.js';
+import { mergeHousehold } from './merge.js';
 import {
-  activeConfig,
-  pairingToken,
-  pairingUrl,
-  pullState,
-  pushState,
-  rememberPairingToken,
-  saveStoredConfig,
+  createAccessLink,
+  guestAction,
+  guestLink,
+  listAccessLinks,
+  loadGuest,
+  pullOwnerState,
+  revokeAccessLink,
   syncConfigured,
+  syncOwner,
   syncStatusText,
 } from './sync.js';
 
@@ -60,6 +62,12 @@ let undoState = null;
 let seniorPanel = 'home';
 let lastSync = null;
 let syncTimer = 0;
+let pollTimer = 0;
+let accessLinks = [];
+let guest = null;
+let guestView = null;
+let guestError = '';
+let lastCreatedUrl = '';
 
 function persist() {
   const result = saveState(state);
@@ -69,13 +77,60 @@ function persist() {
 }
 
 function scheduleSync() {
-  if (!syncConfigured()) return;
+  if (!syncConfigured() || guest) return;
   clearTimeout(syncTimer);
   syncTimer = setTimeout(async () => {
-    lastSync = await pushState(state);
+    lastSync = await syncOwner(state);
+    if (lastSync.ok && lastSync.state) {
+      state = mergeHousehold(state, lastSync.state);
+      saveState(state);
+    }
     const status = document.getElementById('syncStatus');
     if (status) status.textContent = syncStatusText(lastSync);
   }, 400);
+}
+
+function userIsTyping() {
+  const el = document.activeElement;
+  return el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA');
+}
+
+async function pollRemote() {
+  if (!syncConfigured()) return;
+  if (guest) {
+    const loaded = await loadGuest(guest);
+    if (!loaded.ok) {
+      guestError = 'Deze link werkt niet meer. Vraag een nieuwe link.';
+      guestView = null;
+    } else {
+      guestError = '';
+      const before = JSON.stringify(guestView);
+      guestView = loaded.data;
+      if (before !== JSON.stringify(guestView) && !userIsTyping()) render();
+    }
+    return;
+  }
+  if (!isOnboardingComplete(state)) return;
+  const pulled = await pullOwnerState();
+  if (!pulled.ok || !pulled.state) return;
+  const merged = mergeHousehold(state, pulled.state);
+  const changed =
+    JSON.stringify(merged.familyMessages) !== JSON.stringify(state.familyMessages) ||
+    JSON.stringify(merged.friendMessages) !== JSON.stringify(state.friendMessages) ||
+    JSON.stringify(merged.friends) !== JSON.stringify(state.friends) ||
+    JSON.stringify(merged.pendingApprovals) !== JSON.stringify(state.pendingApprovals) ||
+    JSON.stringify(merged.requests) !== JSON.stringify(state.requests);
+  if (!changed) return;
+  state = merged;
+  saveState(state);
+  if (!userIsTyping()) render();
+}
+
+function startPolling() {
+  if (pollTimer || !syncConfigured()) return;
+  pollTimer = setInterval(() => {
+    if (document.visibilityState === 'visible') pollRemote();
+  }, 4000);
 }
 
 function toast(msg) {
@@ -155,17 +210,28 @@ function onSpeechButton() {
     document.getElementById('typeFallback')?.focus();
     return;
   }
+  stopSpeaking();
   listening = true;
+  let heard = false;
   renderSpeechChrome();
   recognizer = startListening({
-    onresult: (said) => applyEngine(interpretUtterance(state, said)),
-    onerror: () => {
+    onresult: (said) => {
+      heard = true;
+      applyEngine(interpretUtterance(state, said));
+    },
+    onerror: (code) => {
       listening = false;
-      toast('Ik kon de microfoon niet gebruiken. Kies een voorbeeld.');
+      const reason = String(code || '');
+      if (reason === 'no-speech' || reason === 'aborted') toast('Ik hoorde niets. Druk opnieuw en zeg het gerust.');
+      else if (reason === 'not-allowed' || reason === 'service-not-allowed') toast('De microfoon is niet toegestaan. Typ uw vraag hieronder.');
+      else toast('Ik kon de microfoon niet gebruiken. Typ uw vraag hieronder.');
+      document.getElementById('typeFallback')?.focus();
       renderSpeechChrome();
     },
     onend: () => {
+      const silent = listening && !heard;
       listening = false;
+      if (silent) toast('Ik hoorde niets. Druk opnieuw en zeg het gerust.');
       renderSpeechChrome();
     },
   });
@@ -221,7 +287,7 @@ function field(label, name, value, attrs = '') {
   return `<label>${label}<input name="${name}" value="${escapeHtml(value)}" ${attrs}></label>`;
 }
 
-function providerBlock(answersObj, modeKey, title, nameKey, phoneKey, addressKey) {
+function providerBlock(answersObj, modeKey, title, nameKey, phoneKey, addressKey, emailKey) {
   const mode = answersObj[modeKey];
   return `
     <div class="provider-block">
@@ -235,6 +301,7 @@ function providerBlock(answersObj, modeKey, title, nameKey, phoneKey, addressKey
           ${field('Naam', nameKey, answersObj[nameKey], 'placeholder="bv. naam van de praktijk of zaak"')}
           ${field('Telefoon', phoneKey, answersObj[phoneKey], 'placeholder="optioneel"')}
           ${field('Adres', addressKey, answersObj[addressKey], 'placeholder="optioneel"')}
+          ${emailKey ? field('E-mail', emailKey, answersObj[emailKey], 'placeholder="optioneel" type="email"') : ''}
         </div>` : ''}
     </div>`;
 }
@@ -344,8 +411,8 @@ function renderOnboardStep(id, a) {
   if (id === 'zorg') {
     return `<section class="surface">
       <h2>Huisarts & apotheek</h2>
-      ${providerBlock(a, 'gpMode', 'Huisarts', 'gpName', 'gpPhone', 'gpAddress')}
-      ${providerBlock(a, 'pharmacyMode', 'Apotheek', 'pharmacyName', 'pharmacyPhone', 'pharmacyAddress')}
+      ${providerBlock(a, 'gpMode', 'Huisarts', 'gpName', 'gpPhone', 'gpAddress', 'gpEmail')}
+      ${providerBlock(a, 'pharmacyMode', 'Apotheek', 'pharmacyName', 'pharmacyPhone', 'pharmacyAddress', 'pharmacyEmail')}
     </section>`;
   }
   if (id === 'familie') {
@@ -355,17 +422,19 @@ function renderOnboardStep(id, a) {
         ${field('Familielid', 'familyName', a.familyName, 'placeholder="bv. naam van dochter of zoon"')}
         ${field('Relatie', 'familyRelation', a.familyRelation, 'placeholder="bv. dochter"')}
         ${field('Telefoon familie', 'familyPhone', a.familyPhone, 'placeholder="0470 00 00 00"')}
+        ${field('E-mail familie', 'familyEmail', a.familyEmail, 'placeholder="optioneel" type="email"')}
         ${field('Noodcontact', 'emergencyName', a.emergencyName, 'placeholder="bv. buurvrouw"')}
         ${field('Relatie noodcontact', 'emergencyRelation', a.emergencyRelation, 'placeholder="bv. buur"')}
         ${field('Telefoon noodcontact', 'emergencyPhone', a.emergencyPhone, 'placeholder="0470 00 00 00"')}
+        ${field('E-mail noodcontact', 'emergencyEmail', a.emergencyEmail, 'placeholder="optioneel" type="email"')}
       </div>
     </section>`;
   }
   if (id === 'aanbieders') {
     return `<section class="surface">
       <h2>Kapper, supermarkt en andere vertrouwde personen</h2>
-      ${providerBlock(a, 'hairdresserMode', 'Kapper', 'hairdresserName', 'hairdresserPhone', 'hairdresserAddress')}
-      ${providerBlock(a, 'supermarketMode', 'Supermarkt', 'supermarketName', 'supermarketPhone', 'supermarketAddress')}
+      ${providerBlock(a, 'hairdresserMode', 'Kapper', 'hairdresserName', 'hairdresserPhone', 'hairdresserAddress', 'hairdresserEmail')}
+      ${providerBlock(a, 'supermarketMode', 'Supermarkt', 'supermarketName', 'supermarketPhone', 'supermarketAddress', 'supermarketEmail')}
       ${a.supermarketMode === 'ja' ? field('Favoriete producten', 'favoriteProducts', a.favoriteProducts, 'placeholder="bv. brood, melk"') : ''}
       ${providerBlock(a, 'handymanMode', 'Klusjesman', 'handymanName', 'handymanPhone', 'handymanAddress')}
       ${providerBlock(a, 'neighborMode', 'Buur of vriend', 'neighborName', 'neighborPhone', 'neighborAddress')}
@@ -476,6 +545,7 @@ function renderFriendsPanel() {
     <section class="surface friends-panel" id="friendsPanel">
       <h2>Vrienden</h2>
       <p class="muted">Berichten tussen vrienden blijven in Eldy. Een uitnodiging per e-mail wordt alleen klaargezet, niet automatisch verzonden.</p>
+      ${lastCreatedUrl ? `<p class="muted" id="lastLink">${escapeHtml(lastCreatedUrl)}</p>` : ''}
       <ul class="friend-list">
         ${friends.length ? friends.map((f) => `
           <li>
@@ -486,7 +556,8 @@ function renderFriendsPanel() {
             <div class="approval-btns">
               ${f.status === 'incoming' ? `<button type="button" class="btn-ok" data-accept-friend="${escapeHtml(f.id)}">Aanvaarden</button>` : ''}
               ${f.status === 'accepted' ? `<button type="button" class="btn-soft" data-msg-friend="${escapeHtml(f.id)}">Bericht</button>
-              <button type="button" class="btn-soft" data-invite-friend="${escapeHtml(f.id)}">Uitnodigen</button>` : ''}
+              <button type="button" class="btn-soft" data-invite-friend="${escapeHtml(f.id)}">Uitnodigen</button>
+              ${syncConfigured() ? `<button type="button" class="btn-soft" data-friend-link="${escapeHtml(f.id)}">Link maken</button>` : ''}` : ''}
               <button type="button" class="btn-text" data-remove-friend="${escapeHtml(f.id)}">Verwijderen</button>
             </div>
           </li>`).join('') : '<li class="muted">Nog geen vrienden.</li>'}
@@ -517,6 +588,10 @@ function renderFamilyThread(who) {
 
 function openEmailModal(draft) {
   if (!draft) return;
+  if (draft.missingEmail) {
+    toast(draftStatusText(draft));
+    return;
+  }
   modalRoot.hidden = false;
   modalRoot.innerHTML = `
     <div class="modal-backdrop" data-close-mail="1"></div>
@@ -662,7 +737,7 @@ function renderFamily() {
           <h1>Goeiedag, ${escapeHtml(fam)}</h1>
           <p class="lead">${escapeHtml(p.fullName)} · ${escapeHtml(p.city)}</p>
         </div>
-        <div class="status-pill">AI-agent gekoppeld aan leefprofiel</div>
+        <div class="status-pill">Familieportaal</div>
       </header>
       ${p.familySeesSpending ? `
       <div class="stats">
@@ -703,7 +778,7 @@ function renderFamily() {
         </section>` : ''}
         <section class="surface span2" id="familyChat">
           <h2>Berichten met ${escapeHtml(p.fullName || 'de oudere')}</h2>
-          ${renderFamilyThread('family')}
+          <ol class="timeline">${(state.familyMessages || []).length ? [...state.familyMessages].sort((a, b) => new Date(a.at) - new Date(b.at)).map((m) => `<li><b>${m.from === 'family' ? escapeHtml(fam) : escapeHtml(p.fullName || 'Oudere')}</b><span>${escapeHtml(m.text)}</span></li>`).join('') : '<li class="muted">Nog geen berichten.</li>'}</ol>
           <form class="cal-form" id="familyReplyForm">
             <label class="span2">Antwoord <input name="reply" required placeholder="Typ een antwoord"></label>
             <button type="submit" class="btn-ok">Antwoord bewaren</button>
@@ -722,6 +797,22 @@ function renderFamily() {
                 <span>${escapeHtml(f.detail)}</span>
               </li>`).join('') : '<li class="muted">Nog geen activiteit.</li>'}
           </ol>
+        </section>
+        <section class="surface span2" id="accessPanel">
+          <h2>Toegang voor familie en vrienden</h2>
+          <p class="muted">Een familielink toont een eenvoudig familiescherm. Een vriendenlink toont geen medische of privéégegevens. U kunt een link altijd intrekken.</p>
+          ${syncConfigured() ? `
+            <div class="approval-btns">
+              <button type="button" class="btn-ok" id="makeFamilyLink">Familielink maken</button>
+            </div>
+            ${lastCreatedUrl ? `<p class="muted" id="lastLink">${escapeHtml(lastCreatedUrl)}</p>` : ''}
+            <ul class="friend-list" id="accessList">
+              ${accessLinks.length ? accessLinks.map((link) => `
+                <li>
+                  <div><b>${escapeHtml(link.label || link.role)}</b><span>${link.revoked ? 'ingetrokken' : 'actief'}</span></div>
+                  ${link.revoked ? '' : `<button type="button" class="btn-no" data-revoke-link="${escapeHtml(link.id)}">Intrekken</button>`}
+                </li>`).join('') : '<li class="muted">Nog geen links.</li>'}
+            </ul>` : '<p class="muted">Links werken zodra de gedeelde opslag is ingesteld. Tot dan blijft alles in deze browser.</p>'}
         </section>
         ${p.familySeesAgenda ? `
         <section class="surface span2">
@@ -761,18 +852,6 @@ function renderProfile() {
         <div class="status-pill" id="linkStatus">${p.linked ? 'AI-agent gekoppeld aan leefprofiel' : 'Nog niet gekoppeld'}</div>
       </header>
       <p class="privacy-note" id="syncStatus">${escapeHtml(syncStatusText(lastSync))}</p>
-      <section class="surface" id="supabaseSetup">
-        <h2>Supabase, optioneel</h2>
-        <p class="muted">Zonder deze gegevens blijft Eldy lokaal werken. Voer eerst <a href="./supabase/eldy_schema.sql">eldy_schema.sql</a> uit in de SQL Editor. Plak daarna alleen de Project URL en de anon public key.</p>
-        <form id="supabaseForm" class="setup-form">
-          <label>Project URL <input name="supabaseUrl" value="${escapeHtml(activeConfig().supabaseUrl)}" placeholder="https://xxxx.supabase.co" autocomplete="off"></label>
-          <label>Anon public key <input name="supabaseAnonKey" value="${escapeHtml(activeConfig().supabaseAnonKey)}" placeholder="anon key" autocomplete="off"></label>
-          <button type="submit" class="btn-ok">Supabase bewaren</button>
-        </form>
-        ${syncConfigured() ? `<p class="muted">Koppelcode voor een tweede toestel. Deel deze link alleen met familie.</p>
-        <p><a id="pairLink" href="${escapeHtml(pairingUrl())}">${escapeHtml(pairingUrl())}</a></p>
-        <p class="muted">Code: ${escapeHtml(pairingToken())}</p>` : ''}
-      </section>
       <section class="surface" id="profileOverview">
         <h2>Opgeslagen antwoorden</h2>
         <dl class="review-list">
@@ -797,7 +876,117 @@ function renderProfile() {
     </section>`;
 }
 
+function renderGuest() {
+  document.body.dataset.view = 'guest';
+  if (guestError) {
+    app.innerHTML = `<section class="portal guest"><h1>Link niet geldig</h1><p class="lead">${escapeHtml(guestError)}</p><a class="btn-112" href="tel:112">Noodgeval · Bel 112</a></section>`;
+    return;
+  }
+  if (!guestView) {
+    app.innerHTML = `<section class="portal guest"><h1>Eldy</h1><p class="lead">Even geduld…</p></section>`;
+    return;
+  }
+  if (guest.role === 'family') {
+    const msgs = guestView.familyMessages || [];
+    const pending = (guestView.pendingApprovals || []).filter((p) => p.status === 'pending');
+    app.innerHTML = `
+      <header class="topbar"><div class="brand">Eldy</div><span class="demo-pill">Familie</span></header>
+      <section class="portal guest" data-view="guest-family">
+        <h1>Goeiedag, ${escapeHtml(guestView.familyName || 'familie')}</h1>
+        <p class="lead">${escapeHtml(guestView.seniorName || '')}${guestView.city ? ' · ' + escapeHtml(guestView.city) : ''}</p>
+        <section class="surface">
+          <h2>Berichten</h2>
+          <ol class="timeline">${msgs.length ? msgs.map((m) => `<li><b>${m.from === 'family' ? 'U' : escapeHtml(guestView.seniorName || 'Oudere')}</b><span>${escapeHtml(m.text)}</span></li>`).join('') : '<li class="muted">Nog geen berichten.</li>'}</ol>
+          <form id="guestFamilyForm" class="setup-form">
+            <label>Antwoord <input name="reply" required placeholder="Typ een kort antwoord"></label>
+            <button class="btn-ok" type="submit">Versturen</button>
+          </form>
+        </section>
+        <section class="surface">
+          <h2>Goedkeuren</h2>
+          ${pending.length ? pending.map((item) => `<article class="approval"><p><b>${escapeHtml(item.title)}</b></p><div class="approval-btns"><button class="btn-ok" data-guest-approve="${escapeHtml(item.id)}">Goedkeuren</button><button class="btn-no" data-guest-reject="${escapeHtml(item.id)}">Weigeren</button></div></article>`).join('') : '<p class="muted">Niets wacht op goedkeuring.</p>'}
+        </section>
+        ${guestView.familySeesMeds ? `<section class="surface"><h2>Medicatie vandaag</h2><ul class="med-list">${(guestView.medications || []).map((m) => `<li><b>${escapeHtml(m.name)}</b><span>${escapeHtml(m.time || '')}</span></li>`).join('')}</ul></section>` : ''}
+        ${guestView.familySeesAgenda ? `<section class="surface"><h2>Agenda</h2><ul class="cal-list">${[...(guestView.calendar || [])].sort((a, b) => new Date(a.at) - new Date(b.at)).map((e) => `<li><b>${escapeHtml(e.title)}</b><span>${escapeHtml(formatWhen(e.at))}</span></li>`).join('')}</ul></section>` : ''}
+        <a class="btn-112" href="tel:112">Noodgeval · Bel 112</a>
+        <p class="muted">${escapeHtml(EMERGENCY_DISCLAIMER)}</p>
+      </section>`;
+  } else {
+    const friend = guestView.friend;
+    app.innerHTML = `
+      <header class="topbar"><div class="brand">Eldy</div><span class="demo-pill">Vriend</span></header>
+      <section class="portal guest" data-view="guest-friend">
+        <h1>${escapeHtml(friend?.name || 'Welkom')}</h1>
+        <p class="lead">${escapeHtml(guestView.seniorName || '')} nodigt u uit als vriend. U ziet geen medische of privéégegevens.</p>
+        ${friend && friend.status !== 'accepted' ? '<button type="button" class="btn-ok" id="guestAccept">Vriendschap aanvaarden</button>' : '<p class="ok-note">U bent verbonden.</p>'}
+        <section class="surface">
+          <h2>Uitnodigingen</h2>
+          ${(guestView.invites || []).length ? guestView.invites.map((inv) => `<article class="approval"><p>${escapeHtml(inv.status || 'open')}</p><div class="approval-btns"><button class="btn-ok" data-invite-yes="${escapeHtml(inv.id)}">Ja, ik kom</button><button class="btn-no" data-invite-no="${escapeHtml(inv.id)}">Nee</button></div></article>`).join('') : '<p class="muted">Geen open uitnodiging.</p>'}
+        </section>
+        <section class="surface">
+          <h2>Berichten</h2>
+          <ol class="timeline">${(guestView.messages || []).map((m) => `<li><b>${m.from === 'friend' ? 'U' : escapeHtml(guestView.seniorName || '')}</b><span>${escapeHtml(m.text)}</span></li>`).join('') || '<li class="muted">Nog geen berichten.</li>'}</ol>
+          <form id="guestFriendForm" class="setup-form">
+            <label>Bericht <input name="reply" required placeholder="Typ een kort bericht"></label>
+            <button class="btn-ok" type="submit">Versturen</button>
+          </form>
+        </section>
+        <a class="btn-112" href="tel:112">Noodgeval · Bel 112</a>
+        <p class="muted">${escapeHtml(EMERGENCY_DISCLAIMER)}</p>
+      </section>`;
+  }
+  bindGuest();
+}
+
+function bindGuest() {
+  document.getElementById('guestFamilyForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = String(new FormData(e.target).get('reply') || '').trim();
+    if (!text) return;
+    await guestAction(guest, 'message', { text });
+    await pollRemote();
+    render();
+  });
+  document.getElementById('guestFriendForm')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = String(new FormData(e.target).get('reply') || '').trim();
+    if (!text) return;
+    await guestAction(guest, 'message', { text });
+    await pollRemote();
+    render();
+  });
+  document.getElementById('guestAccept')?.addEventListener('click', async () => {
+    await guestAction(guest, 'accept');
+    await pollRemote();
+    render();
+  });
+  app.querySelectorAll('[data-guest-approve]').forEach((btn) => btn.addEventListener('click', async () => {
+    await guestAction(guest, 'decide', { id: btn.dataset.guestApprove, decision: 'approved' });
+    await pollRemote();
+    render();
+  }));
+  app.querySelectorAll('[data-guest-reject]').forEach((btn) => btn.addEventListener('click', async () => {
+    await guestAction(guest, 'decide', { id: btn.dataset.guestReject, decision: 'rejected' });
+    await pollRemote();
+    render();
+  }));
+  app.querySelectorAll('[data-invite-yes]').forEach((btn) => btn.addEventListener('click', async () => {
+    await guestAction(guest, 'respond', { id: btn.dataset.inviteYes, answer: 'accepted' });
+    await pollRemote();
+    render();
+  }));
+  app.querySelectorAll('[data-invite-no]').forEach((btn) => btn.addEventListener('click', async () => {
+    await guestAction(guest, 'respond', { id: btn.dataset.inviteNo, answer: 'declined' });
+    await pollRemote();
+    render();
+  }));
+}
+
 function render() {
+  if (guest) {
+    renderGuest();
+    return;
+  }
   const complete = isOnboardingComplete(state);
   const view = complete ? state.view || 'senior' : 'onboarding';
   document.body.dataset.view = view;
@@ -914,11 +1103,12 @@ function bind() {
     render();
   });
   document.getElementById('familyEmailBtn')?.addEventListener('click', () => {
-    const draft = buildEmailDraft({
+    const draft = draftForState(state, {
       role: 'familie',
+      contact: state.contacts?.family,
       contactName: familyDisplayName(state),
       subject: 'Bericht van familie',
-      body: 'Bericht vanuit het familieportaal van Eldy. Testdemo.',
+      body: 'Bericht vanuit het familieportaal van Eldy.',
     });
     state = { ...state, emailDraft: draft };
     persist();
@@ -965,11 +1155,12 @@ function bind() {
   app.querySelectorAll('[data-invite-friend]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const friend = (state.friends || []).find((f) => f.id === btn.dataset.inviteFriend);
-      const draft = buildEmailDraft({
+      const draft = draftForState(state, {
         role: 'vriend',
+        contact: friend,
         contactName: friend?.name || 'vriend',
         subject: 'Uitnodiging',
-        body: `${state.profile.fullName} nodigt u uit. Testdemo Eldy.`,
+        body: `${state.profile.fullName} nodigt u uit.`,
       });
       state = { ...state, emailDraft: draft };
       persist();
@@ -1082,19 +1273,39 @@ function bind() {
       render();
     });
   });
-  document.getElementById('supabaseForm')?.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    saveStoredConfig(fd.get('supabaseUrl'), fd.get('supabaseAnonKey'));
-    if (!syncConfigured()) {
-      lastSync = { skipped: true };
-      toast('Supabase is niet ingevuld. Eldy blijft lokaal werken.');
-      render();
+  document.getElementById('makeFamilyLink')?.addEventListener('click', async () => {
+    const created = await createAccessLink('family', '', 'Familie');
+    if (!created.ok) {
+      toast('De familielink kon niet worden gemaakt.');
       return;
     }
-    lastSync = await pushState(state);
-    toast(lastSync.ok ? 'Supabase is gekoppeld.' : 'Supabase was niet bereikbaar. Lokaal blijft bewaard.');
+    lastCreatedUrl = created.url;
+    await refreshLinks();
+    toast('Familielink gemaakt. Deel die alleen met familie.');
+    try { await navigator.clipboard.writeText(created.url); } catch { /* clipboard kan ontbreken */ }
     render();
+  });
+  app.querySelectorAll('[data-friend-link]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const friend = (state.friends || []).find((f) => f.id === btn.dataset.friendLink);
+      const created = await createAccessLink('friend', friend?.id, friend?.name || 'Vriend');
+      if (!created.ok) {
+        toast('De vriendenlink kon niet worden gemaakt.');
+        return;
+      }
+      lastCreatedUrl = created.url;
+      toast('Vriendenlink gemaakt. Die toont geen privéégegevens.');
+      render();
+      try { await navigator.clipboard.writeText(created.url); } catch { /* clipboard kan ontbreken */ }
+    });
+  });
+  app.querySelectorAll('[data-revoke-link]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      await revokeAccessLink(btn.dataset.revokeLink);
+      await refreshLinks();
+      render();
+      toast('Link ingetrokken.');
+    });
   });
   document.getElementById('editProfile')?.addEventListener('click', () => {
     state = {
@@ -1138,22 +1349,31 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
 
+async function refreshLinks() {
+  if (!syncConfigured()) return;
+  const listed = await listAccessLinks();
+  if (listed.ok && Array.isArray(listed.data)) accessLinks = listed.data;
+}
+
 async function boot() {
-  const pair = new URLSearchParams(window.location.search).get('eldy');
-  if (pair) rememberPairingToken(pair);
-  if (syncConfigured()) {
-    const remote = await pullState();
-    if (remote.ok && remote.state && typeof remote.state === 'object' && remote.state.profile) {
-      state = ensureSocialState(remote.state);
+  guest = guestLink();
+  if (guest) {
+    if (!syncConfigured()) guestError = 'Deze uitnodiging kan nu niet worden geopend.';
+    else await pollRemote();
+    render();
+    startPolling();
+    return;
+  }
+  if (syncConfigured() && isOnboardingComplete(state)) {
+    lastSync = await syncOwner(state);
+    if (lastSync.ok && lastSync.state) {
+      state = ensureSocialState(mergeHousehold(state, lastSync.state));
       saveState(state);
-      lastSync = { ok: true };
-    } else if (isOnboardingComplete(state)) {
-      lastSync = await pushState(state);
-    } else if (!remote.ok && !remote.skipped) {
-      lastSync = remote;
     }
+    await refreshLinks();
   }
   render();
+  startPolling();
 }
 
 boot();

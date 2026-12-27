@@ -21,7 +21,7 @@ export function loadState() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return createInitialState();
     const parsed = JSON.parse(raw);
-    if (!parsed || (parsed.version !== 3 && parsed.version !== 4)) return createInitialState();
+    if (!parsed || (parsed.version !== 3 && parsed.version !== 4 && parsed.version !== 5)) return createInitialState();
     const migrated = ensureSocialState(parsed);
     if (migrated.onboarding?.complete && !isOnboardingComplete(migrated)) {
       return { ...migrated, onboarding: { ...migrated.onboarding, complete: false }, view: 'onboarding' };

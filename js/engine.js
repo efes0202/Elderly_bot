@@ -3,7 +3,7 @@
 import { isEmergencyUtterance } from './emergency.js';
 import { answersToProfilePatch, emptyAnswers, sampleAnswers, validateAll } from './onboarding.js';
 import { isMedicalAdviceRequest, medicalRefusal } from './safety.js';
-import { buildEmailDraft } from './mail.js';
+import { draftForState } from './mail.js';
 
 export const STORAGE_KEY = 'elderly_bot_demo_v3';
 
@@ -351,7 +351,8 @@ export function dayOverviewText(state, now = new Date()) {
 export function createInitialState(now = new Date()) {
   const day = todayKey(now);
   return {
-    version: 4,
+    version: 5,
+    requests: [],
     view: 'onboarding',
     demoPersona: false,
     friends: [],
@@ -628,6 +629,11 @@ export function interpretUtterance(state, text, now = new Date()) {
     });
   }
 
+  if (/^(herhaal|wat zei je|wat zei u|nog eens|opnieuw)\b/.test(n)) {
+    const prev = state.conversation?.assistantText || state.conversation?.subtitle || `Ik heb nog niets gezegd, ${greetingName(next)}.`;
+    return conversation(next, { status: 'answered', assistantText: prev, subtitle: prev });
+  }
+
   if (isMedicalAdviceRequest(raw)) {
     const reply = medicalRefusal(next, raw);
     next.pending = null;
@@ -786,8 +792,24 @@ export function interpretUtterance(state, text, now = new Date()) {
     };
   }
 
+  if ((n.includes('huisarts') || n.includes('dokter')) && (n.includes('afspraak') || n.includes('wanneer') || n.includes('controle'))) {
+    const doctor = trustedByRole(next, 'huisarts')?.name || 'uw huisarts';
+    const upcoming = (next.calendar || []).find((e) => e.kind === 'huisarts' && new Date(e.at) >= now);
+    if (n.includes('wanneer') && upcoming) {
+      const reply = `Uw afspraak bij ${upcoming.who || doctor} is ${formatWhen(upcoming.at)}, ${greetingName(next)}.`;
+      return conversation(next, { status: 'answered', assistantText: reply, subtitle: reply });
+    }
+    const reply = `Zal ik een afspraak bij ${doctor} in de agenda zetten, ${greetingName(next)}?`;
+    return {
+      ...conversation(next, { status: 'confirm', assistantText: reply, subtitle: reply }),
+      pending: { kind: 'doctor-visit', doctor, at: atBrussels(2, 10, 30, now) },
+    };
+  }
+
   if (n.includes('planning') || n.includes('vandaag') || n.includes('agenda')) {
     const reply = dayOverviewText(next, now);
+    const offered = offerNextSuggestion({ ...next, conversation: { ...next.conversation, assistantText: reply, subtitle: reply } }, now);
+    if (offered) return offered;
     return conversation(next, { status: 'answered', assistantText: reply, subtitle: reply });
   }
 
@@ -820,6 +842,14 @@ export function confirmPending(state, yes, now = new Date()) {
 
   if (!yes) {
     if (pending.kind === 'suggest-invite') {
+      next.requests = recordRequest(next, {
+        id: 'req-invite-' + pending.eventId,
+        kind: 'invite',
+        eventId: pending.eventId,
+        friendId: pending.friendId,
+        status: 'geweigerd',
+        at: now.toISOString(),
+      });
       const reply = `Goed, ${name}. Zal ik een taxi vragen om u op te halen en terug te brengen?`;
       return {
         ...conversation(next, { status: 'confirm', assistantText: reply, subtitle: reply }),
@@ -828,8 +858,16 @@ export function confirmPending(state, yes, now = new Date()) {
       };
     }
     if (pending.kind === 'suggest-taxi') {
+      next.requests = recordRequest(next, {
+        id: 'req-taxi-' + pending.eventId,
+        kind: 'taxi',
+        eventId: pending.eventId,
+        status: 'geweigerd',
+        at: now.toISOString(),
+      });
       const reply = `Goed, ${name}. Ik vraag geen taxi.`;
-      return { ...conversation(next, { status: 'answered', assistantText: reply, subtitle: reply }), suggestion: null };
+      const done = { ...conversation(next, { status: 'answered', assistantText: reply, subtitle: reply }), suggestion: null };
+      return offerNextSuggestion(done, now, reply) || done;
     }
     const reply = pending.kind === 'grocery-dup' ? `Goed, ${name}. Het lijstje blijft zoals het is.` : `Goed, ${name}. Ik zet niets klaar.`;
     return conversation(next, { status: 'answered', assistantText: reply, subtitle: reply, scan: next.conversation.scan });
@@ -840,13 +878,19 @@ export function confirmPending(state, yes, now = new Date()) {
       ...(next.familyMessages || []),
       { id: 'fm-' + now.getTime(), from: 'senior', text: pending.text, at: now.toISOString() },
     ];
-    const draft = buildEmailDraft({
+    const draft = draftForState(next, {
       role: 'familie',
+      contact: next.contacts?.family,
       contactName: familyDisplayName(next),
       subject: 'Bericht van ' + seniorDisplayName(next),
       body: pending.text,
     });
-    const reply = `Het bericht staat bij ${familyDisplayName(next)} in de demo. Zal ik ook een e-mail klaarzetten? Die is nog niet verzonden.`;
+    const reply = draft.missingEmail
+      ? `Het bericht staat bij ${familyDisplayName(next)}. Er is geen e-mailadres ingevuld, dus ik zet geen e-mail klaar.`
+      : `Het bericht staat bij ${familyDisplayName(next)}. Zal ik ook een e-mail klaarzetten? Die is nog niet verzonden.`;
+    if (draft.missingEmail) {
+      return conversation(next, { status: 'answered', assistantText: reply, subtitle: reply });
+    }
     return {
       ...conversation(next, { status: 'confirm', assistantText: reply, subtitle: reply }),
       pending: { kind: 'prepare-email', draft },
@@ -865,37 +909,61 @@ export function confirmPending(state, yes, now = new Date()) {
 
   if (pending.kind === 'suggest-invite') {
     const friend = (next.friends || []).find((f) => f.id === pending.friendId);
-    const draft = buildEmailDraft({
+    const event = (next.calendar || []).find((e) => e.id === pending.eventId);
+    const draft = draftForState(next, {
       role: 'vriend',
+      contact: friend,
       contactName: friend?.name || 'vriend',
       subject: 'Uitnodiging',
-      body: `${seniorDisplayName(next)} nodigt u uit voor koffie. Dit is een testdemo van Eldy.`,
+      body: `${seniorDisplayName(next)} nodigt u uit voor ${event?.title || 'een afspraak'}.`,
     });
-    const reply = `Ik heb de uitnodiging voor ${friend?.name || 'uw vriendin'} klaargezet. Nog niet verzonden. Zal ik een taxi vragen om u op te halen en terug te brengen?`;
+    next.requests = recordRequest(next, {
+      id: 'req-invite-' + pending.eventId,
+      kind: 'invite',
+      eventId: pending.eventId,
+      friendId: pending.friendId,
+      status: draft.missingEmail ? 'geen-email' : 'klaargezet',
+      at: now.toISOString(),
+    });
+    const reply = draft.missingEmail
+      ? `Er is geen e-mailadres voor ${friend?.name || 'uw vriend'}. Zal ik een taxi vragen om u op te halen en terug te brengen?`
+      : `Ik heb de uitnodiging voor ${friend?.name || 'uw vriendin'} klaargezet. Nog niet verzonden. Zal ik een taxi vragen om u op te halen en terug te brengen?`;
     return {
       ...conversation(next, { status: 'confirm', assistantText: reply, subtitle: reply }),
       pending: { kind: 'suggest-taxi', eventId: pending.eventId },
       suggestion: { step: 'taxi', eventId: pending.eventId },
-      emailDraft: draft,
-      openEmailConfirm: true,
+      emailDraft: draft.missingEmail ? null : draft,
+      openEmailConfirm: !draft.missingEmail,
     };
   }
 
   if (pending.kind === 'suggest-taxi') {
     const taxi = (next.trusted || []).find((t) => t.role === 'taxi');
-    const draft = buildEmailDraft({
+    const event = (next.calendar || []).find((e) => e.id === pending.eventId);
+    const draft = draftForState(next, {
       role: 'taxi',
+      contact: taxi,
       contactName: taxi?.name || 'taxi',
       subject: 'Ophalen en terugbrengen',
-      body: `Graag ${seniorDisplayName(next)} ophalen en terugbrengen voor de afspraak in de agenda. Testdemo Eldy.`,
+      body: `Graag ${seniorDisplayName(next)} ophalen en terugbrengen voor ${event?.title || 'de afspraak'} op ${event ? formatWhen(event.at) : 'de afgesproken tijd'}.`,
     });
-    const reply = `De taxivraag is klaargezet, ${name}. Nog niet verzonden.`;
-    return {
+    next.requests = recordRequest(next, {
+      id: 'req-taxi-' + pending.eventId,
+      kind: 'taxi',
+      eventId: pending.eventId,
+      status: draft.missingEmail ? 'geen-taxi-email' : 'klaargezet',
+      at: now.toISOString(),
+    });
+    const reply = draft.missingEmail
+      ? `Ik heb de taxivraag genoteerd, ${name}. Er is geen e-mailadres voor de taxi, dus er is niets verzonden.`
+      : `De taxivraag is klaargezet voor heen en terug, ${name}. Nog niet verzonden.`;
+    const done = {
       ...conversation(next, { status: 'answered', assistantText: reply, subtitle: reply }),
       suggestion: null,
-      emailDraft: draft,
-      openEmailConfirm: true,
+      emailDraft: draft.missingEmail ? null : draft,
+      openEmailConfirm: !draft.missingEmail,
     };
+    return offerNextSuggestion(done, now, reply) || done;
   }
 
   if (pending.kind === 'notify-family') {
@@ -983,10 +1051,72 @@ export function confirmPending(state, yes, now = new Date()) {
       now
     );
     const reply = `De afspraak bij ${pending.salon} staat in de agenda, ${name}. ${familyDisplayName(next)} ziet het ook.`;
-    return conversation(next, { status: 'answered', assistantText: reply, subtitle: reply, scan: null });
+    const saved = conversation(next, { status: 'answered', assistantText: reply, subtitle: reply, scan: null });
+    return offerNextSuggestion(saved, now, reply) || saved;
+  }
+
+  if (pending.kind === 'doctor-visit') {
+    next.calendar.push({
+      id: uid('cal-arts', now),
+      at: pending.at,
+      title: `Afspraak bij ${pending.doctor}`,
+      who: pending.doctor,
+      kind: 'huisarts',
+    });
+    next.calendar.sort((a, b) => new Date(a.at) - new Date(b.at));
+    const reply = `De afspraak bij ${pending.doctor} staat in de agenda, ${name}. Ik geef geen medisch advies.`;
+    const saved = conversation(next, { status: 'answered', assistantText: reply, subtitle: reply });
+    return offerNextSuggestion(saved, now, reply) || saved;
   }
 
   return next;
+}
+
+function friendForEvent(state, event) {
+  const who = normalize(event?.who || '');
+  const title = normalize(event?.title || '');
+  return (state.friends || []).find((f) => {
+    if (f.status !== 'accepted') return false;
+    const name = normalize(f.name);
+    const first = name.split(' ')[0];
+    return (who && (who.includes(name) || name.includes(who))) || (first && title.includes(first));
+  }) || null;
+}
+
+function recordRequest(state, request) {
+  const rest = (state.requests || []).filter((r) => r.id !== request.id);
+  return [...rest, request];
+}
+
+function requestDone(state, eventId, kind) {
+  return (state.requests || []).some((r) => r.eventId === eventId && r.kind === kind && r.status !== 'open');
+}
+
+export function offerNextSuggestion(state, now = new Date(), prefix = '') {
+  if (state.pending) return null;
+  const events = [...(state.calendar || [])]
+    .filter((e) => new Date(e.at) >= now)
+    .sort((a, b) => new Date(a.at) - new Date(b.at));
+  for (const event of events) {
+    const friend = friendForEvent(state, event);
+    if (friend && !requestDone(state, event.id, 'invite')) {
+      const reply = `${prefix ? prefix + ' ' : ''}Voor ${event.title} kan ik ${friend.name} uitnodigen. Zal ik dat doen?`;
+      return {
+        ...conversation(state, { status: 'confirm', assistantText: reply, subtitle: reply }),
+        pending: { kind: 'suggest-invite', friendId: friend.id, eventId: event.id },
+        suggestion: { step: 'invite', eventId: event.id },
+      };
+    }
+    if (!requestDone(state, event.id, 'taxi')) {
+      const reply = `${prefix ? prefix + ' ' : ''}Zal ik een taxi vragen om u naar ${event.title} te brengen en terug?`;
+      return {
+        ...conversation(state, { status: 'confirm', assistantText: reply, subtitle: reply }),
+        pending: { kind: 'suggest-taxi', eventId: event.id },
+        suggestion: { step: 'taxi', eventId: event.id },
+      };
+    }
+  }
+  return null;
 }
 
 export function monthSummary(state) {
