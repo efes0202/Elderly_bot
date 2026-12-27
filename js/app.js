@@ -68,6 +68,7 @@ let guest = null;
 let guestView = null;
 let guestError = '';
 let lastCreatedUrl = '';
+let typeOpen = false;
 
 function persist() {
   const result = saveState(state);
@@ -112,7 +113,15 @@ async function pollRemote() {
   }
   if (!isOnboardingComplete(state)) return;
   const pulled = await pullOwnerState();
-  if (!pulled.ok || !pulled.state) return;
+  if (!pulled.ok) return;
+  if (!pulled.state) {
+    lastSync = await syncOwner(state);
+    if (lastSync.ok && lastSync.state) {
+      state = mergeHousehold(state, lastSync.state);
+      saveState(state);
+    }
+    return;
+  }
   const merged = mergeHousehold(state, pulled.state);
   const changed =
     JSON.stringify(merged.familyMessages) !== JSON.stringify(state.familyMessages) ||
@@ -130,7 +139,7 @@ function startPolling() {
   if (pollTimer || !syncConfigured()) return;
   pollTimer = setInterval(() => {
     if (document.visibilityState === 'visible') pollRemote();
-  }, 4000);
+  }, 8000);
 }
 
 function toast(msg) {
@@ -643,9 +652,35 @@ function renderSeniorFriends() {
     </section>`;
 }
 
+function renderSeniorMore() {
+  const fam = familyDisplayName(state);
+  return `
+    <section class="senior-stage" data-view="senior">
+      <div class="senior">
+        <div class="home-row"><button type="button" class="btn-soft" id="homeBtn">Terug naar start</button></div>
+        <h1 class="hello">Meer</h1>
+        <div class="choice-grid">
+          <button type="button" class="choice-tile" data-scenario="brief">Brief laten uitleggen</button>
+          <button type="button" class="choice-tile" data-scenario="vergeten">Wanneer komt ${escapeHtml(fam.split(' ')[0] || 'familie')}?</button>
+          ${state.profile.takesMedication ? '<button type="button" class="choice-tile" data-scenario="pilletjes">Pilletjes</button>' : ''}
+          <button type="button" class="choice-tile" id="repeatBtn">Antwoord herhalen</button>
+          <button type="button" class="choice-tile" id="muteBtn">${state.muted ? 'Geluid aanzetten' : 'Geluid uitzetten'}</button>
+          <button type="button" class="choice-tile" id="calmBtn">${state.calmSpeech ? 'Gewoon tempo' : 'Rustig tempo'}</button>
+          <button type="button" class="choice-tile" id="undoBtn" ${undoState ? '' : 'disabled'}>Vorige stap terug</button>
+        </div>
+      </div>
+      <div class="sos-bar">
+        <button type="button" class="sos-btn" id="sosBtn">
+          <span class="sos-txt"><b>Noodgeval · Bel 112</b><span>${escapeHtml(EMERGENCY_DISCLAIMER)}</span></span>
+        </button>
+      </div>
+    </section>`;
+}
+
 function renderSenior() {
   if (seniorPanel === 'friends') return renderSeniorFriends();
   if (seniorPanel === 'messages') return renderSeniorMessages();
+  if (seniorPanel === 'more') return renderSeniorMore();
   const c = state.conversation || {};
   const pending = !!state.pending;
   const greet = greetingName(state);
@@ -668,16 +703,12 @@ function renderSenior() {
           </button>
           <p class="speech-status" id="speechStatus">Druk en zeg wat ik voor u kan doen</p>
         </div>
-        <div class="audio-row">
-          <button type="button" class="pill" id="muteBtn" aria-pressed="${state.muted ? 'true' : 'false'}">${state.muted ? 'Geluid uit' : 'Geluid aan'}</button>
-          <button type="button" class="pill" id="calmBtn" aria-pressed="${state.calmSpeech ? 'true' : 'false'}">Rustig tempo</button>
-          <button type="button" class="pill" id="repeatBtn">Herhaal</button>
-        </div>
-        <form class="type-fallback" id="typeForm">
-          <input id="typeFallback" name="typed" placeholder="Typ hier als spreken niet lukt" autocomplete="off">
+        <button type="button" class="btn-text type-toggle" id="showTypeBtn">Liever typen</button>
+        ${typeOpen ? `<form class="type-fallback" id="typeForm">
+          <input id="typeFallback" name="typed" placeholder="Typ hier uw vraag" autocomplete="off">
           <button type="submit" class="btn-ok">Zeg</button>
-        </form>
-        <p class="sim-note">Spraak gebruikt de microfoon van uw browser. Eldy is een simulatie zonder echte AI-tokens en geeft geen medisch advies.</p>
+        </form>` : ''}
+        <p class="sim-note">Eldy geeft geen medisch advies.</p>
         ${state.profile.dayOverviewRepeat ? `<p class="day-recap">${escapeHtml(dayOverviewText(state))}</p>` : ''}
         <div class="subtitle-card ${c.status === 'idle' ? 'idle' : ''}" id="subtitleCard" aria-live="polite">
           <p class="subtitle" id="subtitle">${escapeHtml(c.subtitle || '')}</p>
@@ -698,18 +729,12 @@ function renderSenior() {
               <button type="button" class="btn-nee" id="btnNee">Nee</button>
             </div>
           </div>` : ''}
-        <div class="quick">
-          <button type="button" class="quick-pill" data-scenario="brief">Brief</button>
-          <button type="button" class="quick-pill" data-scenario="boodschappen">Boodschappen</button>
-          <button type="button" class="quick-pill" data-scenario="afspraak">Afspraken</button>
-          ${state.profile.takesMedication ? '<button type="button" class="quick-pill" data-scenario="pilletjes">Pilletjes</button>' : ''}
-          <button type="button" class="quick-pill" data-scenario="vergeten">${escapeHtml(fam.split(' ')[0] || 'Familie')}?</button>
-          <button type="button" class="quick-pill" id="messagesBtn">Berichten</button>
-          <button type="button" class="quick-pill" id="friendsBtn">Vrienden</button>
-        </div>
-        <div class="home-row">
-          <button type="button" class="btn-soft" id="homeBtn">Start</button>
-          <button type="button" class="btn-soft" id="undoBtn" ${undoState ? '' : 'disabled'}>Ongedaan maken</button>
+        <div class="choice-grid">
+          <button type="button" class="choice-tile" data-scenario="boodschappen">Boodschappen</button>
+          <button type="button" class="choice-tile" data-scenario="afspraak">Afspraken</button>
+          <button type="button" class="choice-tile" id="messagesBtn">Familie</button>
+          <button type="button" class="choice-tile" id="friendsBtn">Vrienden</button>
+          <button type="button" class="choice-tile choice-more" id="moreBtn">Meer</button>
         </div>
       </div>
       <div class="sos-bar">
@@ -1008,8 +1033,7 @@ function render() {
         <button type="button" class="viewbtn" data-view="setup" aria-pressed="${view === 'setup'}">Profiel</button>
       </div>` : `<div class="segmented locked" aria-hidden="true"><span>Vragenlijst</span></div>`}
       <div class="top-actions">
-        <span class="demo-pill" title="Demo / Simulatie (geen echte AI-tokens)">Demo</span>
-        <span class="sr-only">Demo / Simulatie (geen echte AI-tokens)</span>
+        <span class="demo-pill">Voorbeeld</span>
         <button type="button" class="icon-btn" id="resetBtn" aria-label="Reset demo" title="Reset demo">↺</button>
       </div>
     </header>
@@ -1017,6 +1041,8 @@ function render() {
   `;
   bind();
   renderSpeechChrome();
+  const focusCard = document.getElementById('medPrompt') || document.getElementById('confirmRow');
+  if (focusCard && document.body.dataset.view === 'senior') focusCard.scrollIntoView({ block: 'nearest' });
 }
 
 function openResetConfirm() {
@@ -1073,6 +1099,15 @@ function bind() {
     const text = prompt('Welk bericht wilt u aan familie sturen?');
     if (!text) return;
     applyEngine(interpretUtterance(state, 'bericht aan familie: ' + text));
+  });
+  document.getElementById('showTypeBtn')?.addEventListener('click', () => {
+    typeOpen = true;
+    render();
+    document.getElementById('typeFallback')?.focus();
+  });
+  document.getElementById('moreBtn')?.addEventListener('click', () => {
+    seniorPanel = 'more';
+    render();
   });
   document.getElementById('friendsBtn')?.addEventListener('click', () => {
     seniorPanel = 'friends';
@@ -1359,21 +1394,23 @@ async function boot() {
   guest = guestLink();
   if (guest) {
     if (!syncConfigured()) guestError = 'Deze uitnodiging kan nu niet worden geopend.';
-    else await pollRemote();
+    render();
+    if (syncConfigured()) await pollRemote();
     render();
     startPolling();
     return;
   }
+  render();
+  startPolling();
   if (syncConfigured() && isOnboardingComplete(state)) {
     lastSync = await syncOwner(state);
     if (lastSync.ok && lastSync.state) {
       state = ensureSocialState(mergeHousehold(state, lastSync.state));
       saveState(state);
+      if (!userIsTyping()) render();
     }
     await refreshLinks();
   }
-  render();
-  startPolling();
 }
 
 boot();

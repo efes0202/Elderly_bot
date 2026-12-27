@@ -88,10 +88,9 @@ export function startLocalRpc(root) {
       if (file === 'js/config.js') {
         const port = server.address().port;
         const src = await readFile(full, 'utf8');
-        const patched = src.replace(
-          'supabaseUrl: \'\'',
-          `supabaseUrl: 'http://127.0.0.1:${port}'`
-        ).replace('supabaseKey: \'\'', 'supabaseKey: \'legacy-anon-test-key\'');
+        const patched = src
+          .replace(/supabaseUrl:\s*'[^']*'/, `supabaseUrl: 'http://127.0.0.1:${port}'`)
+          .replace(/supabaseKey:\s*'[^']*'/, "supabaseKey: 'legacy-anon-test-key'");
         res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' });
         res.end(patched);
         return;

@@ -322,8 +322,13 @@ try {
   await evaluate('document.getElementById("startDemoPersona").click()');
   await sleep(200);
   ok(await evaluate('document.querySelector(".hello")?.innerText.includes("mevrouw Vermeulen")'), 'testdemo start zonder vragenlijst');
-  ok(await evaluate('document.getElementById("subtitle")?.innerText.includes("Lea")'), 'agenda-voorstel');
-  ok(await evaluate('!!document.getElementById("btnJa") && !!document.getElementById("typeFallback")'), 'één vraag en typveld');
+  ok(await evaluate('document.getElementById("subtitle")?.innerText.includes("Lea vragen of ze komt")'), 'agenda-voorstel');
+  ok(await evaluate('!document.getElementById("subtitle")?.innerText.includes("Koffie met Lea")'), 'voorstel is een gewone vraag');
+  ok(await evaluate('!document.body.innerText.includes("AI-tokens") && !document.body.innerText.includes("simulatie")'), 'geen technische tekst op het startscherm');
+  ok(await evaluate('!!document.getElementById("btnJa") && !!document.getElementById("showTypeBtn")'), 'één vraag en typknop');
+  await evaluate('document.getElementById("showTypeBtn").click()');
+  await sleep(80);
+  ok(await evaluate('!!document.getElementById("typeFallback")'), 'typveld opent');
   await shot('02_eldy_senior.png');
   await shot('02_eldy_oudere_spraak.png');
 

@@ -109,7 +109,7 @@ try {
   await goto(BASE);
   await sleep(500);
   await evaluate('document.querySelector("[data-view=family]")?.click()');
-  await sleep(4500);
+  await sleep(9000);
   ok(await evaluate('document.body.innerText.includes("Ik kom morgen langs.")'), 'eigenaar ziet familieberichten zonder zelf te herladen');
 
   await evaluate('document.querySelector("[data-view=senior]").click()');

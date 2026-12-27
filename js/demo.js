@@ -77,7 +77,7 @@ export function startDemoPersona(now = new Date()) {
   ];
   state.suggestion = { step: 'invite', eventId: 'cal-koffie' };
   const greet = state.profile.greeting;
-  const hello = `Goeiedag, ${greet}. Morgen staat er koffie met Lea in uw agenda. Zal ik Lea uitnodigen?`;
+  const hello = `Morgen om 14:00 komt Lea op de koffie. Zal ik Lea vragen of ze komt?`;
   state.conversation = { status: 'suggest', userText: '', assistantText: hello, subtitle: hello, scan: null };
   state.pending = { kind: 'suggest-invite', friendId: 'fr-lea', eventId: 'cal-koffie' };
   state.feed = [

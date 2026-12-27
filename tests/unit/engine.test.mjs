@@ -213,17 +213,29 @@ test('publishable key gaat niet als bearer-token mee', async () => {
   assert.equal(modern.Authorization, undefined);
 });
 
-test('zonder supabase blijft sync uitgeschakeld', async () => {
+test('centrale configuratie gebruikt de publieke browserwaarden', async () => {
+  const { ELDY_CONFIG, supabaseHeaders } = await import('../../js/config.js');
+  assert.equal(ELDY_CONFIG.supabaseUrl, 'https://yzkfclmuibnslpvknwfr.supabase.co');
+  assert.match(ELDY_CONFIG.supabaseKey, /^sb_publishable_/);
+  assert.equal(supabaseHeaders(ELDY_CONFIG.supabaseKey).Authorization, undefined);
+});
+
+test('ontbrekende databasefuncties laten de lokale app met rust', async () => {
   const store = new Map();
   globalThis.localStorage = {
     getItem: (key) => (store.has(key) ? store.get(key) : null),
     setItem: (key, value) => store.set(key, String(value)),
     removeItem: (key) => store.delete(key),
   };
-  const { syncConfigured, pushOwnerState, pullOwnerState } = await import('../../js/sync.js');
-  assert.equal(syncConfigured(), false);
-  assert.equal((await pushOwnerState({ version: 5 })).skipped, true);
-  assert.equal((await pullOwnerState()).skipped, true);
+  const original = globalThis.fetch;
+  globalThis.fetch = async () => ({ ok: false, statusText: 'missing', text: async () => 'missing' });
+  const { pullOwnerState, pushOwnerState } = await import('../../js/sync.js');
+  const pulled = await pullOwnerState();
+  const pushed = await pushOwnerState({ version: 5 });
+  globalThis.fetch = original;
+  assert.equal(pulled.ok, false);
+  assert.equal(pushed.ok, false);
+  assert.equal(pulled.skipped, undefined);
 });
 
 test('112-veiligheid is hardcoded buiten de AI-engine', async () => {

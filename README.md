@@ -29,7 +29,7 @@ Eldy werkt zonder Supabase. Gegevens blijven dan in de browser.
 
 1. Open de Supabase SQL Editor.
 2. Plak de volledige inhoud van `supabase/eldy_schema.sql` en voer die uit. Het bestand is idempotent en maakt alleen objecten met het voorvoegsel `eldy_`.
-3. Vul de Project URL en de anon key of de nieuwe publishable key één keer in `js/config.js`. Gebruik nooit de service role key.
+3. De publieke Project URL en publishable key staan al in `js/config.js`. Gebruik nooit de service role key.
 4. Familie en vrienden openen daarna hun eigen link. Die link kan worden ingetrokken. Een tweede toestel hoeft de databasegegevens niet opnieuw in te vullen.
 
 ## GitHub Pages

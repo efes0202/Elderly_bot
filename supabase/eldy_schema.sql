@@ -103,7 +103,7 @@ begin
           else public.eldy_rate.window_start
         end
   returning hits into v_hits;
-  return v_hits <= 40;
+  return v_hits <= 180;
 end;
 $$;
 

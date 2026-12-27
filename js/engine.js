@@ -813,7 +813,7 @@ export function interpretUtterance(state, text, now = new Date()) {
     return conversation(next, { status: 'answered', assistantText: reply, subtitle: reply });
   }
 
-  const fallback = `Dat kan ik in deze demo nog niet klaarzetten, ${greetingName(next)}. Probeer gerust: een brief, boodschappen, een afspraak, pilletjes, of vragen wanneer ${familyDisplayName(next)} langskomt.`;
+  const fallback = `Dat kan ik nog niet klaarzetten, ${greetingName(next)}. U kunt vragen naar boodschappen, een afspraak, uw pilletjes, of wanneer ${familyDisplayName(next)} langskomt.`;
   return conversation(next, { status: 'answered', assistantText: fallback, subtitle: fallback });
 }
 
@@ -1100,7 +1100,8 @@ export function offerNextSuggestion(state, now = new Date(), prefix = '') {
   for (const event of events) {
     const friend = friendForEvent(state, event);
     if (friend && !requestDone(state, event.id, 'invite')) {
-      const reply = `${prefix ? prefix + ' ' : ''}Voor ${event.title} kan ik ${friend.name} uitnodigen. Zal ik dat doen?`;
+      const first = String(friend.name || 'uw vriend').split(' ')[0];
+      const reply = `${prefix ? prefix + ' ' : ''}${formatWhen(event.at)} staat ${event.title} in uw agenda. Zal ik ${first} vragen of die komt?`;
       return {
         ...conversation(state, { status: 'confirm', assistantText: reply, subtitle: reply }),
         pending: { kind: 'suggest-invite', friendId: friend.id, eventId: event.id },
@@ -1108,7 +1109,7 @@ export function offerNextSuggestion(state, now = new Date(), prefix = '') {
       };
     }
     if (!requestDone(state, event.id, 'taxi')) {
-      const reply = `${prefix ? prefix + ' ' : ''}Zal ik een taxi vragen om u naar ${event.title} te brengen en terug?`;
+      const reply = `${prefix ? prefix + ' ' : ''}Zal ik een taxi vragen om u naar ${event.who || event.title} te brengen en daarna weer thuis?`;
       return {
         ...conversation(state, { status: 'confirm', assistantText: reply, subtitle: reply }),
         pending: { kind: 'suggest-taxi', eventId: event.id },

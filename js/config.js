@@ -1,13 +1,12 @@
 /**
  * Centrale databasekoppeling voor elk toestel.
- * Vul dit één keer in na het uitvoeren van supabase/eldy_schema.sql.
- * Gebruik de Project URL en de anon key of de nieuwe publishable key.
- * Zet hier nooit een service role key of een secret key.
- * Leeg laten houdt Eldy volledig lokaal in de browser.
+ * Publieke browserwaarden. Nooit een service role key of secret key.
+ * Eldy gebruikt alleen functies en tabellen met het voorvoegsel eldy_.
+ * Zolang supabase/eldy_schema.sql nog niet is uitgevoerd, blijft de app lokaal werken.
  */
 export const ELDY_CONFIG = {
-  supabaseUrl: '',
-  supabaseKey: '',
+  supabaseUrl: 'https://yzkfclmuibnslpvknwfr.supabase.co',
+  supabaseKey: 'sb_publishable_E0myK_76cxjwFkJLuUk0cQ_I-_6O1Kp',
 };
 
 export function resolvedConfig() {
