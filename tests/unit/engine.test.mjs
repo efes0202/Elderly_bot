@@ -142,7 +142,11 @@ test('testdemo gebruikt overal het gekozen testadres en zet e-mail alleen klaar'
   assert.ok(state.trusted.every((t) => t.email === TEST_INBOX));
   assert.equal(state.contacts.family.email, TEST_INBOX);
   assert.ok(state.friends.every((f) => f.email === TEST_INBOX));
-  assert.equal(state.calendar.length, 2);
+  assert.equal(state.calendar.length, 3);
+  assert.equal(state.trusted.find((t) => t.role === 'huisarts').name, 'Dr. Jan Janssens');
+  assert.ok(state.trusted.every((t) => t.name && t.phone && t.email === TEST_INBOX));
+  assert.ok(!JSON.stringify(state).includes('Dr. De Smet'));
+  assert.ok(!JSON.stringify(state).includes('Dr. F'));
   const { draftForState } = await import('../../js/mail.js');
   const draft = draftForState(state, { role: 'huisarts', contact: state.trusted.find((t) => t.role === 'huisarts'), subject: 'Afspraak', body: 'Test' });
   assert.match(draft.subject, /^\[Eldy-test\] huisarts/);

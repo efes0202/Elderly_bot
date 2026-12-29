@@ -78,7 +78,7 @@ returns text
 language sql
 immutable
 as $$
-  select encode(digest(p_token, 'sha256'), 'hex');
+  select encode(sha256(convert_to(p_token, 'utf8')), 'hex');
 $$;
 
 create or replace function public.eldy_rate_ok(p_token text)

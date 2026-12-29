@@ -69,6 +69,8 @@ let guestView = null;
 let guestError = '';
 let lastCreatedUrl = '';
 let typeOpen = false;
+let thinking = false;
+let selectedPersonId = '';
 
 function persist() {
   const result = saveState(state);
@@ -201,10 +203,26 @@ function renderSpeechChrome() {
   const status = document.getElementById('speechStatus');
   if (!btn || !status) return;
   btn.classList.toggle('listening', listening);
-  btn.classList.toggle('speaking', speaking && !listening);
-  if (listening) status.textContent = 'Ik luister…';
-  else if (speaking) status.textContent = 'Ik spreek rustig…';
-  else status.textContent = 'Druk en zeg wat ik voor u kan doen';
+  btn.classList.toggle('thinking', thinking && !listening);
+  btn.classList.toggle('speaking', speaking && !listening && !thinking);
+  btn.setAttribute('aria-pressed', listening ? 'true' : 'false');
+  if (listening) status.textContent = 'Eldy luistert. Tik nog eens om te stoppen.';
+  else if (thinking) status.textContent = 'Eldy denkt even na…';
+  else if (speaking) status.textContent = 'Eldy spreekt rustig…';
+  else status.textContent = 'Tik op Eldy om te praten';
+}
+
+function eldyFace() {
+  return `<svg class="eldy-face" viewBox="0 0 120 120" aria-hidden="true">
+    <circle class="eldy-ear left" cx="22" cy="62" r="12"/>
+    <circle class="eldy-ear right" cx="98" cy="62" r="12"/>
+    <circle class="eldy-head" cx="60" cy="62" r="40"/>
+    <circle class="eldy-cheek left" cx="40" cy="74" r="6"/>
+    <circle class="eldy-cheek right" cx="80" cy="74" r="6"/>
+    <circle class="eldy-eye left" cx="46" cy="58" r="5"/>
+    <circle class="eldy-eye right" cx="74" cy="58" r="5"/>
+    <path class="eldy-mouth" d="M46 80 Q60 92 74 80"/>
+  </svg>`;
 }
 
 function onSpeechButton() {
@@ -221,12 +239,17 @@ function onSpeechButton() {
   }
   stopSpeaking();
   listening = true;
+  thinking = false;
   let heard = false;
   renderSpeechChrome();
   recognizer = startListening({
     onresult: (said) => {
       heard = true;
+      thinking = true;
+      renderSpeechChrome();
       applyEngine(interpretUtterance(state, said));
+      thinking = false;
+      renderSpeechChrome();
     },
     onerror: (code) => {
       listening = false;
@@ -548,32 +571,85 @@ function saveOnboardProgress(nextAnswers = collectOnboardForm()) {
   persist();
 }
 
-function renderFriendsPanel() {
-  const friends = state.friends || [];
+function demoPeople() {
+  const roleLabel = {
+    huisarts: 'huisarts',
+    apotheek: 'apotheek',
+    kapper: 'kapper',
+    supermarkt: 'supermarkt',
+    klusjesman: 'klusjesman',
+    buur: 'buur',
+    taxi: 'taxi',
+    thuiszorg: 'thuiszorg',
+  };
+  const people = [];
+  const family = state.contacts?.family;
+  if (family?.name) people.push({ id: 'p-family', name: family.name, role: family.relation || 'familie', phone: family.phone || '', email: family.email || '' });
+  const emergency = state.contacts?.emergency;
+  if (emergency?.name && emergency.name !== family?.name) {
+    people.push({ id: 'p-emergency', name: emergency.name, role: emergency.relation || 'noodcontact', phone: emergency.phone || '', email: emergency.email || '' });
+  }
+  for (const t of state.trusted || []) {
+    if (people.some((p) => p.name === t.name)) continue;
+    people.push({ id: t.id || ('p-' + t.role), name: t.name, role: roleLabel[t.role] || t.role, phone: t.phone || '', email: t.email || '', address: t.address || '' });
+  }
+  for (const f of state.friends || []) {
+    people.push({ id: f.id, name: f.name, role: f.status === 'accepted' ? 'vriend' : 'vriend, nog niet aanvaard', phone: f.phone || '', email: f.email || '', friend: true });
+  }
+  return people;
+}
+
+function personActions(person, { compact = false } = {}) {
+  if (!person.friend) return '';
+  const friend = (state.friends || []).find((f) => f.id === person.id);
+  if (!friend) return '';
+  return `
+    <div class="person-actions">
+      ${friend.status === 'incoming' ? `<button type="button" class="btn-ok" data-accept-friend="${escapeHtml(friend.id)}">Aanvaarden</button>` : ''}
+      ${friend.status === 'accepted' ? `${compact ? '' : `<button type="button" class="btn-soft" data-msg-friend="${escapeHtml(friend.id)}">Bericht</button>`}
+      <button type="button" class="btn-soft" data-invite-friend="${escapeHtml(friend.id)}">Uitnodigen</button>
+      ${syncConfigured() ? `<button type="button" class="btn-soft" data-friend-link="${escapeHtml(friend.id)}">Link maken</button>` : ''}` : ''}
+      ${compact ? '' : `<button type="button" class="btn-text" data-remove-friend="${escapeHtml(friend.id)}">Verwijderen</button>`}
+    </div>`;
+}
+
+function renderPeopleScreen() {
+  const people = demoPeople();
+  const selected = people.find((p) => p.id === selectedPersonId);
+  const demo = !!(state.demoPersona || state.profile?.demoPersona);
+  if (selected) {
+    return `
+      <section class="surface person-card" id="personProfile">
+        <button type="button" class="btn-soft" id="personBack">Terug naar personen</button>
+        <p class="kicker">${escapeHtml(selected.role)}</p>
+        <h2>${escapeHtml(selected.name)}</h2>
+        <dl class="review-list">
+          <div><dt>Telefoon</dt><dd>${escapeHtml(selected.phone || 'geen nummer')}${demo ? ' · fictief' : ''}</dd></div>
+          <div><dt>E-mail</dt><dd>${escapeHtml(selected.email || 'geen e-mail')}</dd></div>
+          ${selected.address ? `<div><dt>Adres</dt><dd>${escapeHtml(selected.address)}</dd></div>` : ''}
+        </dl>
+        ${personActions(selected)}
+        ${demo ? '<p class="muted">Fictieve demogegevens.</p>' : ''}
+      </section>`;
+  }
   return `
     <section class="surface friends-panel" id="friendsPanel">
-      <h2>Vrienden</h2>
-      <p class="muted">Berichten tussen vrienden blijven in Eldy. Een uitnodiging per e-mail wordt alleen klaargezet, niet automatisch verzonden.</p>
+      <h2>Personen</h2>
+      <p class="muted">${demo ? 'Tik op een naam. Telefoonnummers zijn fictief.' : 'Tik op een naam voor het profiel.'}</p>
       ${lastCreatedUrl ? `<p class="muted" id="lastLink">${escapeHtml(lastCreatedUrl)}</p>` : ''}
-      <ul class="friend-list">
-        ${friends.length ? friends.map((f) => `
-          <li>
-            <div>
-              <b>${escapeHtml(f.name)}</b>
-              <span>${escapeHtml(f.phone || f.email || '')} · ${f.status === 'accepted' ? 'vriend' : f.status === 'incoming' ? 'wil vriend worden' : 'uitnodiging klaar'}</span>
-            </div>
-            <div class="approval-btns">
-              ${f.status === 'incoming' ? `<button type="button" class="btn-ok" data-accept-friend="${escapeHtml(f.id)}">Aanvaarden</button>` : ''}
-              ${f.status === 'accepted' ? `<button type="button" class="btn-soft" data-msg-friend="${escapeHtml(f.id)}">Bericht</button>
-              <button type="button" class="btn-soft" data-invite-friend="${escapeHtml(f.id)}">Uitnodigen</button>
-              ${syncConfigured() ? `<button type="button" class="btn-soft" data-friend-link="${escapeHtml(f.id)}">Link maken</button>` : ''}` : ''}
-              <button type="button" class="btn-text" data-remove-friend="${escapeHtml(f.id)}">Verwijderen</button>
-            </div>
-          </li>`).join('') : '<li class="muted">Nog geen vrienden.</li>'}
+      <ul class="people-list" id="peopleList">
+        ${people.map((p) => `
+          <li class="person-item">
+            <button type="button" class="person-row" data-person="${escapeHtml(p.id)}">
+              <b>${escapeHtml(p.name)}</b>
+              <span>${escapeHtml(p.role)} · ${escapeHtml(p.phone || 'geen nummer')}</span>
+            </button>
+            ${personActions(p, { compact: true })}
+          </li>`).join('')}
       </ul>
-      <form class="cal-form" id="addFriendForm">
-        <label>Naam <input name="friendName" required placeholder="naam"></label>
-        <label>Telefoon of e-mail <input name="friendPhone" placeholder="0470 00 00 00"></label>
+      <form class="cal-form friend-add" id="addFriendForm">
+        <label>Naam <input name="friendName" required placeholder="voornaam en familienaam"></label>
+        <label>Telefoon <input name="friendPhone" placeholder="0470 00 00 00"></label>
         <label>E-mail <input name="friendEmail" type="email" placeholder="optioneel"></label>
         <button type="submit" class="btn-ok">Vriend toevoegen</button>
       </form>
@@ -606,8 +682,8 @@ function openEmailModal(draft) {
     <div class="modal-backdrop" data-close-mail="1"></div>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="mailTitle">
       <h2 id="mailTitle">E-mail klaarzetten?</h2>
-      <p class="em-lead">${escapeHtml(draftStatusText(draft))}</p>
-      <p class="muted">Eldy verstuurt niets zelf. U bevestigt eerst. Daarna opent Gmail of uw mailprogramma. Controleer de tekst voor u op verzenden drukt.</p>
+      <p class="em-lead">Klaargezet voor ${escapeHtml(draft.contactName || draft.role)}. Nog niet verzonden.</p>
+      <p class="muted">Eldy verstuurt niets zelf. U bevestigt eerst. Daarna opent Gmail of uw mailprogramma.</p>
       <p><b>Aan</b> ${escapeHtml(draft.to)}<br><b>Onderwerp</b> ${escapeHtml(draft.subject)}</p>
       <button type="button" class="btn-ok" id="confirmMailOpen">Ja, open de e-mail</button>
       <button type="button" class="btn-soft" data-close-mail="1">Nee, nog niet</button>
@@ -642,7 +718,7 @@ function renderSeniorFriends() {
     <section class="senior-stage" data-view="senior">
       <div class="senior">
         <div class="home-row"><button type="button" class="btn-soft" id="homeBtn">Terug naar start</button></div>
-        ${renderFriendsPanel()}
+        ${renderPeopleScreen()}
       </div>
       <div class="sos-bar">
         <button type="button" class="sos-btn" id="sosBtn">
@@ -679,6 +755,7 @@ function renderSeniorMore() {
 
 function renderSenior() {
   if (seniorPanel === 'friends') return renderSeniorFriends();
+  if (seniorPanel === 'friends' && selectedPersonId) return renderSeniorFriends();
   if (seniorPanel === 'messages') return renderSeniorMessages();
   if (seniorPanel === 'more') return renderSeniorMore();
   const c = state.conversation || {};
@@ -697,11 +774,10 @@ function renderSenior() {
           <p class="ask">${state.profile.tone === 'kort' ? 'Ik luister.' : 'Ik help u rustig, één vraag tegelijk.'}</p>
         </div>
         <div class="speech-wrap">
-          <button type="button" class="speech-btn" id="speechBtn" aria-label="Druk en zeg wat ik voor u kan doen">
-            <span class="orb-ring" aria-hidden="true"></span>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg>
+          <button type="button" class="speech-btn eldy-mascot" id="speechBtn" aria-label="Tik op Eldy om te praten" aria-pressed="false">
+            ${eldyFace()}
           </button>
-          <p class="speech-status" id="speechStatus">Druk en zeg wat ik voor u kan doen</p>
+          <p class="speech-status" id="speechStatus">Tik op Eldy om te praten</p>
         </div>
         <button type="button" class="btn-text type-toggle" id="showTypeBtn">Liever typen</button>
         ${typeOpen ? `<form class="type-fallback" id="typeForm">
@@ -733,7 +809,7 @@ function renderSenior() {
           <button type="button" class="choice-tile" data-scenario="boodschappen">Boodschappen</button>
           <button type="button" class="choice-tile" data-scenario="afspraak">Afspraken</button>
           <button type="button" class="choice-tile" id="messagesBtn">Familie</button>
-          <button type="button" class="choice-tile" id="friendsBtn">Vrienden</button>
+          <button type="button" class="choice-tile" id="friendsBtn">Personen</button>
           <button type="button" class="choice-tile choice-more" id="moreBtn">Meer</button>
         </div>
       </div>
@@ -1093,7 +1169,13 @@ function bind() {
   document.getElementById('typeForm')?.addEventListener('submit', (e) => {
     e.preventDefault();
     const typed = String(new FormData(e.target).get('typed') || '').trim();
-    if (typed) applyEngine(interpretUtterance(state, typed));
+    if (typed) {
+      thinking = true;
+      renderSpeechChrome();
+      applyEngine(interpretUtterance(state, typed));
+      thinking = false;
+      renderSpeechChrome();
+    }
   });
   document.getElementById('familyMsgBtn')?.addEventListener('click', () => {
     const text = prompt('Welk bericht wilt u aan familie sturen?');
@@ -1119,7 +1201,18 @@ function bind() {
   });
   document.getElementById('homeBtn')?.addEventListener('click', () => {
     seniorPanel = 'home';
+    selectedPersonId = '';
     render();
+  });
+  document.getElementById('personBack')?.addEventListener('click', () => {
+    selectedPersonId = '';
+    render();
+  });
+  app.querySelectorAll('[data-person]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      selectedPersonId = btn.dataset.person;
+      render();
+    });
   });
   document.getElementById('undoBtn')?.addEventListener('click', () => {
     if (!undoState) return;
