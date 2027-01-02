@@ -2,7 +2,7 @@
 
 Rustige hulp voor ouderen. De repository blijft `Elderly_bot`. De demo start met een verplichte vragenlijst. Pas als alle toepasselijke vragen zijn beantwoord, openen de schermen Oudere, Familie en Profiel.
 
-> **Demo / Simulatie (geen echte AI-tokens).** Gegevens blijven alleen in deze browser. Gebruik bij voorkeur fictieve gegevens.
+> **Demo / Simulatie (geen echte AI-tokens).** Gebruik bij voorkeur fictieve gegevens. Berichten worden gedeeld met gekoppelde toestellen wanneer de gedeelde opslag bereikbaar is.
 
 **Geen erkend personenalarm.** De rode knop **Noodgeval · Bel 112** staat volledig buiten de AI.
 
