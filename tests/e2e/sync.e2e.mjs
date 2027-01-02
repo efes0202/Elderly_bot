@@ -84,6 +84,8 @@ try {
   ok(await evaluate('document.querySelector(".hello")?.innerText.includes("Vermeulen")'), 'eigenaar start testdemo');
   await shot('05_eldy_tablet.png');
 
+  await evaluate('document.getElementById("menuBtn").click()');
+  await sleep(80);
   await evaluate('document.querySelector("[data-view=family]").click()');
   await sleep(400);
   ok(await evaluate('!!document.getElementById("makeFamilyLink")'), 'familielink knop zonder technische sleutelvelden');
@@ -108,10 +110,14 @@ try {
 
   await goto(BASE);
   await sleep(500);
+  await evaluate('document.getElementById("menuBtn")?.click()');
+  await sleep(80);
   await evaluate('document.querySelector("[data-view=family]")?.click()');
   await sleep(9000);
   ok(await evaluate('document.body.innerText.includes("Ik kom morgen langs.")'), 'eigenaar ziet familieberichten zonder zelf te herladen');
 
+  await evaluate('document.getElementById("menuBtn").click()');
+  await sleep(80);
   await evaluate('document.querySelector("[data-view=senior]").click()');
   await sleep(200);
   await evaluate('document.getElementById("friendsBtn").click()');

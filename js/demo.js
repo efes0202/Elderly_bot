@@ -85,9 +85,9 @@ export function startDemoPersona(now = new Date()) {
     {
       id: 'cal-koffie',
       at: atBrussels(1, 14, 0, now),
-      title: 'Koffie met Lea Peeters',
+      title: 'Markt met Lea Peeters',
       who: 'Lea Peeters',
-      kind: 'bezoek',
+      kind: 'uitstap',
     },
     {
       id: 'cal-arts',
@@ -105,7 +105,7 @@ export function startDemoPersona(now = new Date()) {
     },
   ];
   state.suggestion = { step: 'taxi', eventId: 'cal-koffie' };
-  const hello = 'Morgen om 14:00 komt Lea Peeters op de koffie. Zal ik een taxi regelen, heen en terug?';
+  const hello = 'Morgen om 14:00 gaat u met Lea Peeters naar de markt. Zal ik een taxi regelen, heen en terug?';
   state.conversation = { status: 'suggest', userText: '', assistantText: hello, subtitle: hello, scan: null };
   state.pending = { kind: 'suggest-taxi', eventId: 'cal-koffie' };
   state.feed = [
@@ -155,8 +155,20 @@ export function ensureSocialState(state) {
     next.calendar = (next.calendar || []).map((e) => ({
       ...e,
       who: e.who === 'Dr. De Smet' || /^dr\.?\s*f$/i.test(String(e.who || '')) ? 'Dr. Jan Janssens' : e.who,
-      title: String(e.title || '').replace('Dr. De Smet', 'Dr. Jan Janssens').replace('Koffie met Lea', 'Koffie met Lea Peeters'),
+      title: String(e.title || '')
+        .replace('Dr. De Smet', 'Dr. Jan Janssens')
+        .replace('Koffie met Lea Peeters', 'Markt met Lea Peeters')
+        .replace('Koffie met Lea', 'Markt met Lea Peeters'),
     }));
+    const oldHello = 'Morgen om 14:00 komt Lea Peeters op de koffie. Zal ik een taxi regelen, heen en terug?';
+    const newHello = 'Morgen om 14:00 gaat u met Lea Peeters naar de markt. Zal ik een taxi regelen, heen en terug?';
+    if (next.conversation && (next.conversation.subtitle === oldHello || next.conversation.assistantText === oldHello)) {
+      next.conversation = {
+        ...next.conversation,
+        subtitle: next.conversation.subtitle === oldHello ? newHello : next.conversation.subtitle,
+        assistantText: next.conversation.assistantText === oldHello ? newHello : next.conversation.assistantText,
+      };
+    }
   }
   return next;
 }

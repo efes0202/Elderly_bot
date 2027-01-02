@@ -4,7 +4,7 @@
   "lang": "nl-BE",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#FAF8F5",
-  "theme_color": "#1F5E4B",
+  "background_color": "#F4F1EB",
+  "theme_color": "#245E52",
   "icons": [{ "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml" }]
 }

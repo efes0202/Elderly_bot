@@ -1,4 +1,4 @@
-const CACHE = 'eldy-shell-v4';
+const CACHE = 'eldy-shell-v6';
 const SHELL = ['./', './index.html', './style.css', './manifest.webmanifest', './icon.svg', './js/app.js', './js/engine.js', './js/state.js', './js/speech.js', './js/emergency.js', './js/onboarding.js', './js/demo.js', './js/mail.js', './js/safety.js', './js/config.js', './js/sync.js', './js/merge.js'];
 
 self.addEventListener('install', (event) => {

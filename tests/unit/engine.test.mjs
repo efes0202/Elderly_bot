@@ -143,6 +143,10 @@ test('testdemo gebruikt overal het gekozen testadres en zet e-mail alleen klaar'
   assert.equal(state.contacts.family.email, TEST_INBOX);
   assert.ok(state.friends.every((f) => f.email === TEST_INBOX));
   assert.equal(state.calendar.length, 3);
+  assert.equal(state.calendar.find((e) => e.id === 'cal-koffie').title, 'Markt met Lea Peeters');
+  assert.match(state.conversation.subtitle, /markt/);
+  assert.match(state.conversation.subtitle, /taxi/);
+  assert.doesNotMatch(state.conversation.subtitle, /koffie/);
   assert.equal(state.trusted.find((t) => t.role === 'huisarts').name, 'Dr. Jan Janssens');
   assert.ok(state.trusted.every((t) => t.name && t.phone && t.email === TEST_INBOX));
   assert.ok(!JSON.stringify(state).includes('Dr. De Smet'));
@@ -240,6 +244,23 @@ test('ontbrekende databasefuncties laten de lokale app met rust', async () => {
   assert.equal(pulled.ok, false);
   assert.equal(pushed.ok, false);
   assert.equal(pulled.skipped, undefined);
+});
+
+test('bewaarde koffie-demo wordt een marktuitstap zonder reset', async () => {
+  const { ensureSocialState } = await import('../../js/demo.js');
+  const old = 'Morgen om 14:00 komt Lea Peeters op de koffie. Zal ik een taxi regelen, heen en terug?';
+  const next = ensureSocialState({
+    demoPersona: true,
+    profile: { demoPersona: true },
+    conversation: { subtitle: old, assistantText: old },
+    calendar: [{ id: 'cal-koffie', title: 'Koffie met Lea Peeters', who: 'Lea Peeters' }],
+    trusted: [],
+    contacts: {},
+    friends: [],
+  });
+  assert.match(next.conversation.subtitle, /markt/);
+  assert.doesNotMatch(next.conversation.subtitle, /koffie/);
+  assert.equal(next.calendar[0].title, 'Markt met Lea Peeters');
 });
 
 test('112-veiligheid is hardcoded buiten de AI-engine', async () => {

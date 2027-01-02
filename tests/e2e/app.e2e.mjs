@@ -284,6 +284,8 @@ try {
   await sleep(500);
   ok(await evaluate('!!document.getElementById("speechBtn") && !document.getElementById("onboardForm")'), 'terugkerende bezoeker gaat meteen de app in');
 
+  await evaluate('document.getElementById("menuBtn").click()');
+  await sleep(80);
   await evaluate('document.querySelector("[data-view=setup]").click()');
   await sleep(120);
   ok(await evaluate('document.getElementById("profileOverview")?.innerText.includes("Maria Peeters")'), 'profieloverzicht');
@@ -292,10 +294,14 @@ try {
   await evaluate(`${FILL} setVal('greeting', 'Maria'); `);
   for (let i = 0; i < 9; i++) await next();
   await next();
+  await evaluate('document.getElementById("menuBtn").click()');
+  await sleep(80);
   await evaluate('document.querySelector("[data-view=senior]").click()');
   await sleep(120);
   ok(await evaluate('document.querySelector(".hello")?.innerText.includes("Maria")'), 'profielwijziging zichtbaar in app');
 
+  await evaluate('document.getElementById("appointmentsBtn").click()');
+  await sleep(80);
   await evaluate('document.querySelector("[data-scenario=afspraak]").click()');
   await sleep(120);
   ok(await evaluate('document.getElementById("subtitle").innerText.includes("Salon Lut")'), 'kapper uit profiel');
@@ -311,6 +317,8 @@ try {
   ok(await evaluate('!!document.getElementById("onboardForm") && !!document.getElementById("sosBtn")'), 'mobiele vragenlijst');
   await shot('04_onboarding_mobiel.png');
 
+  await evaluate('document.getElementById("menuBtn").click()');
+  await sleep(80);
   await evaluate('document.getElementById("resetBtn").click()');
   await sleep(80);
   ok(await evaluate('!!document.getElementById("confirmReset")'), 'reset vraagt bevestiging');
@@ -357,6 +365,8 @@ try {
   await evaluate('document.querySelector("[data-close-mail]").click()');
   await sleep(60);
 
+  await evaluate('document.getElementById("menuBtn").click()');
+  await sleep(80);
   await evaluate('document.querySelector("[data-view=family]").click()');
   await sleep(120);
   await evaluate(`
@@ -375,6 +385,8 @@ try {
   await shot('03_eldy_familie_en_berichten.png');
 
   await setViewport(390, 844, true);
+  await evaluate('document.getElementById("menuBtn").click()');
+  await sleep(80);
   await evaluate('document.querySelector("[data-view=senior]").click()');
   await sleep(100);
   ok(await evaluate('!!document.getElementById("speechBtn") && !!document.getElementById("sosBtn")'), 'mobiele senior');

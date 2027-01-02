@@ -71,6 +71,7 @@ let lastCreatedUrl = '';
 let typeOpen = false;
 let thinking = false;
 let selectedPersonId = '';
+let menuOpen = false;
 
 function persist() {
   const result = saveState(state);
@@ -157,6 +158,9 @@ function gated() {
 
 function setView(view) {
   if (gated()) return;
+  menuOpen = false;
+  seniorPanel = 'home';
+  selectedPersonId = '';
   state = { ...state, view };
   persist();
   render();
@@ -198,31 +202,71 @@ function speakReply(text) {
   });
 }
 
+function paintEldyEyes(mode) {
+  const left = document.querySelector('.eldy-eye.left');
+  const right = document.querySelector('.eldy-eye.right');
+  if (!left || !right) return;
+  const setEye = (el, x, y, w, h) => {
+    el.setAttribute('x', String(x));
+    el.setAttribute('y', String(y));
+    el.setAttribute('width', String(w));
+    el.setAttribute('height', String(h));
+    el.setAttribute('rx', String(Math.min(w, h) / 2));
+  };
+  if (mode === 'listening') {
+    setEye(left, 52, 46, 16, 50);
+    setEye(right, 92, 46, 16, 50);
+  } else if (mode === 'thinking') {
+    setEye(left, 58, 72, 14, 14);
+    setEye(right, 88, 72, 14, 14);
+  } else if (mode === 'speaking') {
+    setEye(left, 52, 70, 20, 12);
+    setEye(right, 88, 70, 20, 12);
+  } else {
+    setEye(left, 56, 62, 12, 28);
+    setEye(right, 92, 62, 12, 28);
+  }
+}
+
 function renderSpeechChrome() {
   const btn = document.getElementById('speechBtn');
   const status = document.getElementById('speechStatus');
   if (!btn || !status) return;
-  btn.classList.toggle('listening', listening);
-  btn.classList.toggle('thinking', thinking && !listening);
-  btn.classList.toggle('speaking', speaking && !listening && !thinking);
+  const mode = listening ? 'listening' : thinking ? 'thinking' : speaking ? 'speaking' : 'idle';
+  btn.classList.toggle('listening', mode === 'listening');
+  btn.classList.toggle('thinking', mode === 'thinking');
+  btn.classList.toggle('speaking', mode === 'speaking');
   btn.setAttribute('aria-pressed', listening ? 'true' : 'false');
-  if (listening) status.textContent = 'Eldy luistert. Tik nog eens om te stoppen.';
-  else if (thinking) status.textContent = 'Eldy denkt even na…';
-  else if (speaking) status.textContent = 'Eldy spreekt rustig…';
-  else status.textContent = 'Tik op Eldy om te praten';
+  paintEldyEyes(mode);
+  if (mode === 'listening') {
+    status.textContent = 'Eldy luistert. Tik nog eens om te stoppen.';
+    btn.setAttribute('aria-label', 'Eldy luistert. Tik nog eens om te stoppen.');
+  } else if (mode === 'thinking') {
+    status.textContent = 'Eldy denkt even na…';
+    btn.setAttribute('aria-label', 'Eldy denkt even na');
+  } else if (mode === 'speaking') {
+    status.textContent = 'Eldy spreekt rustig…';
+    btn.setAttribute('aria-label', 'Eldy spreekt. Tik om te praten.');
+  } else {
+    status.textContent = 'Tik op Eldy om te praten';
+    btn.setAttribute('aria-label', 'Tik op Eldy om te praten');
+  }
 }
 
 function eldyFace() {
-  return `<svg class="eldy-face" viewBox="0 0 120 120" aria-hidden="true">
-    <circle class="eldy-ear left" cx="22" cy="62" r="12"/>
-    <circle class="eldy-ear right" cx="98" cy="62" r="12"/>
-    <circle class="eldy-head" cx="60" cy="62" r="40"/>
-    <circle class="eldy-cheek left" cx="40" cy="74" r="6"/>
-    <circle class="eldy-cheek right" cx="80" cy="74" r="6"/>
-    <circle class="eldy-eye left" cx="46" cy="58" r="5"/>
-    <circle class="eldy-eye right" cx="74" cy="58" r="5"/>
-    <path class="eldy-mouth" d="M46 80 Q60 92 74 80"/>
+  return `<svg class="eldy-face" viewBox="0 0 160 160" aria-hidden="true">
+    <path class="eldy-body" d="M34 42c18-22 62-26 88-4 20 16 26 48 12 72-14 26-46 42-76 34C30 136 14 110 16 82c2-18 8-28 18-40Z"/>
+    <rect class="eldy-eye left" x="56" y="62" width="12" height="28" rx="6"/>
+    <rect class="eldy-eye right" x="92" y="62" width="12" height="28" rx="6"/>
   </svg>`;
+}
+
+function sosBar() {
+  return `<div class="sos-bar">
+    <button type="button" class="sos-btn" id="sosBtn">
+      <span class="sos-txt"><b>Noodgeval · Bel 112</b><span>${escapeHtml(EMERGENCY_DISCLAIMER)}</span></span>
+    </button>
+  </div>`;
 }
 
 function onSpeechButton() {
@@ -365,11 +409,7 @@ function renderOnboarding() {
           </div>
         </form>
       </div>
-      <div class="sos-bar">
-        <button type="button" class="sos-btn" id="sosBtn">
-          <span class="sos-txt"><b>Noodgeval · Bel 112</b><span>${escapeHtml(EMERGENCY_DISCLAIMER)}</span></span>
-        </button>
-      </div>
+      ${sosBar()}
     </section>`;
 }
 
@@ -619,7 +659,7 @@ function renderPeopleScreen() {
   const demo = !!(state.demoPersona || state.profile?.demoPersona);
   if (selected) {
     return `
-      <section class="surface person-card" id="personProfile">
+      <section class="person-card" id="personProfile">
         <button type="button" class="btn-soft" id="personBack">Terug naar personen</button>
         <p class="kicker">${escapeHtml(selected.role)}</p>
         <h2>${escapeHtml(selected.name)}</h2>
@@ -633,8 +673,8 @@ function renderPeopleScreen() {
       </section>`;
   }
   return `
-    <section class="surface friends-panel" id="friendsPanel">
-      <h2>Personen</h2>
+    <section class="friends-panel" id="friendsPanel">
+      <h1 class="hello">Personen</h1>
       <p class="muted">${demo ? 'Tik op een naam. Telefoonnummers zijn fictief.' : 'Tik op een naam voor het profiel.'}</p>
       ${lastCreatedUrl ? `<p class="muted" id="lastLink">${escapeHtml(lastCreatedUrl)}</p>` : ''}
       <ul class="people-list" id="peopleList">
@@ -700,16 +740,12 @@ function renderSeniorMessages() {
   return `
     <section class="senior-stage" data-view="senior">
       <div class="senior">
-        <div class="home-row"><button type="button" class="btn-soft" id="homeBtn">Terug naar start</button></div>
+        <div class="home-row"><button type="button" class="btn-text" id="homeBtn">Terug naar start</button></div>
         <h1 class="hello">Berichten</h1>
         ${renderFamilyThread('senior')}
         <button type="button" class="btn-ok" id="familyMsgBtn">Bericht aan familie</button>
       </div>
-      <div class="sos-bar">
-        <button type="button" class="sos-btn" id="sosBtn">
-          <span class="sos-txt"><b>Noodgeval · Bel 112</b><span>${escapeHtml(EMERGENCY_DISCLAIMER)}</span></span>
-        </button>
-      </div>
+      ${sosBar()}
     </section>`;
 }
 
@@ -717,14 +753,32 @@ function renderSeniorFriends() {
   return `
     <section class="senior-stage" data-view="senior">
       <div class="senior">
-        <div class="home-row"><button type="button" class="btn-soft" id="homeBtn">Terug naar start</button></div>
+        <div class="home-row"><button type="button" class="btn-text" id="homeBtn">Terug naar start</button></div>
         ${renderPeopleScreen()}
       </div>
-      <div class="sos-bar">
-        <button type="button" class="sos-btn" id="sosBtn">
-          <span class="sos-txt"><b>Noodgeval · Bel 112</b><span>${escapeHtml(EMERGENCY_DISCLAIMER)}</span></span>
-        </button>
+      ${sosBar()}
+    </section>`;
+}
+
+function renderSeniorAgenda() {
+  const cal = [...(state.calendar || [])].sort((a, b) => new Date(a.at) - new Date(b.at));
+  const demo = !!(state.demoPersona || state.profile?.demoPersona);
+  return `
+    <section class="senior-stage" data-view="senior">
+      <div class="senior">
+        <div class="home-row"><button type="button" class="btn-text" id="homeBtn">Terug naar start</button></div>
+        <h1 class="hello">Afspraken</h1>
+        ${demo ? '<p class="muted">Fictieve demo-agenda.</p>' : ''}
+        <ul class="plain-list" id="seniorAgenda">
+          ${cal.length ? cal.map((e) => `
+            <li>
+              <b>${escapeHtml(e.title)}</b>
+              <span>${escapeHtml(formatWhen(e.at))}${e.who ? ' · ' + escapeHtml(e.who) : ''}</span>
+            </li>`).join('') : '<li class="muted">Nog geen afspraken.</li>'}
+        </ul>
+        <button type="button" class="btn-ok wide" data-scenario="afspraak">Afspraak bij de kapper</button>
       </div>
+      ${sosBar()}
     </section>`;
 }
 
@@ -733,30 +787,29 @@ function renderSeniorMore() {
   return `
     <section class="senior-stage" data-view="senior">
       <div class="senior">
-        <div class="home-row"><button type="button" class="btn-soft" id="homeBtn">Terug naar start</button></div>
+        <div class="home-row"><button type="button" class="btn-text" id="homeBtn">Terug naar start</button></div>
         <h1 class="hello">Meer</h1>
-        <div class="choice-grid">
-          <button type="button" class="choice-tile" data-scenario="brief">Brief laten uitleggen</button>
-          <button type="button" class="choice-tile" data-scenario="vergeten">Wanneer komt ${escapeHtml(fam.split(' ')[0] || 'familie')}?</button>
-          ${state.profile.takesMedication ? '<button type="button" class="choice-tile" data-scenario="pilletjes">Pilletjes</button>' : ''}
-          <button type="button" class="choice-tile" id="repeatBtn">Antwoord herhalen</button>
-          <button type="button" class="choice-tile" id="muteBtn">${state.muted ? 'Geluid aanzetten' : 'Geluid uitzetten'}</button>
-          <button type="button" class="choice-tile" id="calmBtn">${state.calmSpeech ? 'Gewoon tempo' : 'Rustig tempo'}</button>
-          <button type="button" class="choice-tile" id="undoBtn" ${undoState ? '' : 'disabled'}>Vorige stap terug</button>
+        ${state.profile.dayOverviewRepeat ? `<p class="day-recap">${escapeHtml(dayOverviewText(state))}</p>` : ''}
+        <div class="plain-actions">
+          <button type="button" class="plain-action" data-scenario="boodschappen">Boodschappen</button>
+          <button type="button" class="plain-action" id="messagesBtn">Berichten met familie</button>
+          <button type="button" class="plain-action" data-scenario="brief">Brief laten uitleggen</button>
+          <button type="button" class="plain-action" data-scenario="vergeten">Wanneer komt ${escapeHtml(fam.split(' ')[0] || 'familie')}?</button>
+          ${state.profile.takesMedication ? '<button type="button" class="plain-action" data-scenario="pilletjes">Pilletjes</button>' : ''}
+          <button type="button" class="plain-action" id="repeatBtn">Antwoord herhalen</button>
+          <button type="button" class="plain-action" id="muteBtn">${state.muted ? 'Geluid aanzetten' : 'Geluid uitzetten'}</button>
+          <button type="button" class="plain-action" id="calmBtn">${state.calmSpeech ? 'Gewoon tempo' : 'Rustig tempo'}</button>
+          <button type="button" class="plain-action" id="undoBtn" ${undoState ? '' : 'disabled'}>Vorige stap terug</button>
         </div>
       </div>
-      <div class="sos-bar">
-        <button type="button" class="sos-btn" id="sosBtn">
-          <span class="sos-txt"><b>Noodgeval · Bel 112</b><span>${escapeHtml(EMERGENCY_DISCLAIMER)}</span></span>
-        </button>
-      </div>
+      ${sosBar()}
     </section>`;
 }
 
 function renderSenior() {
   if (seniorPanel === 'friends') return renderSeniorFriends();
-  if (seniorPanel === 'friends' && selectedPersonId) return renderSeniorFriends();
   if (seniorPanel === 'messages') return renderSeniorMessages();
+  if (seniorPanel === 'agenda') return renderSeniorAgenda();
   if (seniorPanel === 'more') return renderSeniorMore();
   const c = state.conversation || {};
   const pending = !!state.pending;
@@ -765,13 +818,13 @@ function renderSenior() {
   const showMed = !!prompt && !pending;
   const large = state.profile.vision === 'groot';
   const clearCaptions = state.profile.hearing === 'slechthorend';
-  const fam = familyDisplayName(state);
+  const demo = !!(state.demoPersona || state.profile?.demoPersona);
   return `
     <section class="senior-stage" data-view="senior">
       <div class="senior ${pending ? 'is-confirm' : ''} ${large ? 'type-xl' : ''} ${clearCaptions ? 'captions-clear' : ''}">
         <div class="greet">
           <h1 class="hello">Goeiedag, ${escapeHtml(greet)}</h1>
-          <p class="ask">${state.profile.tone === 'kort' ? 'Ik luister.' : 'Ik help u rustig, één vraag tegelijk.'}</p>
+          ${demo ? '<p class="demo-note">Fictieve demo</p>' : ''}
         </div>
         <div class="speech-wrap">
           <button type="button" class="speech-btn eldy-mascot" id="speechBtn" aria-label="Tik op Eldy om te praten" aria-pressed="false">
@@ -784,8 +837,6 @@ function renderSenior() {
           <input id="typeFallback" name="typed" placeholder="Typ hier uw vraag" autocomplete="off">
           <button type="submit" class="btn-ok">Zeg</button>
         </form>` : ''}
-        <p class="sim-note">Eldy geeft geen medisch advies.</p>
-        ${state.profile.dayOverviewRepeat ? `<p class="day-recap">${escapeHtml(dayOverviewText(state))}</p>` : ''}
         <div class="subtitle-card ${c.status === 'idle' ? 'idle' : ''}" id="subtitleCard" aria-live="polite">
           <p class="subtitle" id="subtitle">${escapeHtml(c.subtitle || '')}</p>
         </div>
@@ -805,19 +856,13 @@ function renderSenior() {
               <button type="button" class="btn-nee" id="btnNee">Nee</button>
             </div>
           </div>` : ''}
-        <div class="choice-grid">
-          <button type="button" class="choice-tile" data-scenario="boodschappen">Boodschappen</button>
-          <button type="button" class="choice-tile" data-scenario="afspraak">Afspraken</button>
-          <button type="button" class="choice-tile" id="messagesBtn">Familie</button>
-          <button type="button" class="choice-tile" id="friendsBtn">Personen</button>
-          <button type="button" class="choice-tile choice-more" id="moreBtn">Meer</button>
-        </div>
+        <nav class="home-nav" aria-label="Verder in Eldy">
+          <button type="button" class="nav-link" id="appointmentsBtn">Afspraken</button>
+          <button type="button" class="nav-link" id="friendsBtn">Personen</button>
+          <button type="button" class="nav-link" id="moreBtn">Meer</button>
+        </nav>
       </div>
-      <div class="sos-bar">
-        <button type="button" class="sos-btn" id="sosBtn">
-          <span class="sos-txt"><b>Noodgeval · Bel 112</b><span>${escapeHtml(EMERGENCY_DISCLAIMER)}</span></span>
-        </button>
-      </div>
+      ${sosBar()}
     </section>`;
 }
 
@@ -831,22 +876,27 @@ function renderFamily() {
   const fam = familyDisplayName(state);
   const p = state.profile;
   return `
-    <section class="portal" data-view="family">
+    <section class="portal-stage" data-view="family">
+    <div class="portal">
       <header class="portal-head">
         <div>
           <p class="kicker">Familie</p>
           <h1>Goeiedag, ${escapeHtml(fam)}</h1>
           <p class="lead">${escapeHtml(p.fullName)} · ${escapeHtml(p.city)}</p>
         </div>
-        <div class="status-pill">Familieportaal</div>
       </header>
-      ${p.familySeesSpending ? `
-      <div class="stats">
-        <article><span>Deze maand</span><b>${euro(sum.spent)}</b></article>
-        <article><span>Wacht op goedkeuring</span><b>${euro(sum.waiting)}</b></article>
-        <article><span>Maandbudget</span><b>${euro(sum.budget)}</b></article>
-      </div>` : ''}
       <div class="portal-grid">
+        <section class="surface span2" id="familyChat">
+          <h2>Berichten met ${escapeHtml(p.fullName || 'de oudere')}</h2>
+          <ol class="timeline">${(state.familyMessages || []).length ? [...state.familyMessages].sort((a, b) => new Date(a.at) - new Date(b.at)).map((m) => `<li><b>${m.from === 'family' ? escapeHtml(fam) : escapeHtml(p.fullName || 'Oudere')}</b><span>${escapeHtml(m.text)}</span></li>`).join('') : '<li class="muted">Nog geen berichten.</li>'}</ol>
+          <form class="cal-form" id="familyReplyForm">
+            <label class="span2">Antwoord <input name="reply" required placeholder="Typ een antwoord"></label>
+            <button type="submit" class="btn-ok">Antwoord bewaren</button>
+          </form>
+          <button type="button" class="btn-soft" id="familyEmailBtn">E-mail aan familie klaarzetten</button>
+          <p class="muted">Berichten in de demo blijven in deze browser. Een e-mail wordt alleen klaargezet, niet automatisch verzonden.</p>
+        </section>
+      ${p.familySeesSpending ? `<p class="muted budget-line">Deze maand ${euro(sum.spent)} · wacht ${euro(sum.waiting)} · budget ${euro(sum.budget)}</p>` : ''}
         <section class="surface">
           <h2>Goedkeuren</h2>
           <p class="muted">Drempel ${euro(p.approvalThreshold)}. Goedkeurder: ${escapeHtml(p.approver)}. Geen automatische betalingen.</p>
@@ -877,16 +927,6 @@ function renderFamily() {
                 </li>`).join('')}
             </ul>` : '<p class="muted">Geen medicatie in het leefprofiel.</p>'}
         </section>` : ''}
-        <section class="surface span2" id="familyChat">
-          <h2>Berichten met ${escapeHtml(p.fullName || 'de oudere')}</h2>
-          <ol class="timeline">${(state.familyMessages || []).length ? [...state.familyMessages].sort((a, b) => new Date(a.at) - new Date(b.at)).map((m) => `<li><b>${m.from === 'family' ? escapeHtml(fam) : escapeHtml(p.fullName || 'Oudere')}</b><span>${escapeHtml(m.text)}</span></li>`).join('') : '<li class="muted">Nog geen berichten.</li>'}</ol>
-          <form class="cal-form" id="familyReplyForm">
-            <label class="span2">Antwoord <input name="reply" required placeholder="Typ een antwoord"></label>
-            <button type="submit" class="btn-ok">Antwoord bewaren</button>
-          </form>
-          <button type="button" class="btn-soft" id="familyEmailBtn">E-mail aan familie klaarzetten</button>
-          <p class="muted">Berichten in de demo blijven in deze browser. Een e-mail wordt alleen klaargezet, niet automatisch verzonden.</p>
-        </section>
         <section class="surface span2">
           <h2>Vandaag</h2>
           ${memCount >= 2 && p.familySignalRepeats && p.familySeesMemory ? `<p class="memory-note">Dagelijkse geheugensteun: de vraag over ${escapeHtml(fam)} werd ${memCount} keer gesteld. Geen diagnose.</p>` : ''}
@@ -936,6 +976,8 @@ function renderFamily() {
           </form>
         </section>` : ''}
       </div>
+    </div>
+      ${sosBar()}
     </section>`;
 }
 
@@ -943,17 +985,17 @@ function renderProfile() {
   const a = state.onboarding?.complete ? profileToAnswers(state) : answers();
   const p = state.profile;
   return `
-    <section class="portal setup" data-view="setup">
+    <section class="portal-stage" data-view="setup">
+    <div class="portal setup">
       <header class="portal-head">
         <div>
           <p class="kicker">Profiel</p>
           <h1>Leefprofiel</h1>
           <p class="lead">Alle antwoorden uit de vragenlijst. Aanpassen werkt meteen door in de demo.</p>
         </div>
-        <div class="status-pill" id="linkStatus">${p.linked ? 'AI-agent gekoppeld aan leefprofiel' : 'Nog niet gekoppeld'}</div>
       </header>
       <p class="privacy-note" id="syncStatus">${escapeHtml(syncStatusText(lastSync))}</p>
-      <section class="surface" id="profileOverview">
+        <section class="profile-block" id="profileOverview">
         <h2>Opgeslagen antwoorden</h2>
         <dl class="review-list">
           <div><dt>Persoon</dt><dd>${escapeHtml(p.fullName)} · ${escapeHtml(p.greeting)} · ${escapeHtml(p.age)} jaar</dd></div>
@@ -974,6 +1016,8 @@ function renderProfile() {
         <button type="button" class="btn-ok" id="editProfile">Profiel aanpassen</button>
       </section>
       <p class="sr-only">${escapeHtml(a.fullName)}</p>
+    </div>
+      ${sosBar()}
     </section>`;
 }
 
@@ -1102,17 +1146,18 @@ function render() {
   app.innerHTML = `
     <header class="topbar">
       <div class="brand">Eldy</div>
-      ${complete ? `
-      <div class="segmented" role="tablist" aria-label="Rol kiezen">
-        <button type="button" class="viewbtn" data-view="senior" aria-pressed="${view === 'senior'}">Oudere</button>
-        <button type="button" class="viewbtn" data-view="family" aria-pressed="${view === 'family'}">Familie</button>
-        <button type="button" class="viewbtn" data-view="setup" aria-pressed="${view === 'setup'}">Profiel</button>
-      </div>` : `<div class="segmented locked" aria-hidden="true"><span>Vragenlijst</span></div>`}
-      <div class="top-actions">
-        <span class="demo-pill">Voorbeeld</span>
-        <button type="button" class="icon-btn" id="resetBtn" aria-label="Reset demo" title="Reset demo">↺</button>
-      </div>
+      <button type="button" class="menu-btn" id="menuBtn" aria-expanded="${menuOpen ? 'true' : 'false'}" aria-controls="appMenu">Menu</button>
     </header>
+    <div class="app-menu" id="appMenu" ${menuOpen ? '' : 'hidden'}>
+      ${complete ? `
+      <div class="menu-views" role="tablist" aria-label="Rol kiezen">
+        <button type="button" class="viewbtn" data-view="senior" aria-pressed="${view === 'senior'}">Voor de oudere</button>
+        <button type="button" class="viewbtn" data-view="family" aria-pressed="${view === 'family'}">Voor familie</button>
+        <button type="button" class="viewbtn" data-view="setup" aria-pressed="${view === 'setup'}">Profiel</button>
+      </div>` : `<p class="muted">Eerst het profiel invullen.</p>`}
+      ${state.demoPersona || state.profile?.demoPersona ? '<p class="demo-note">Voorbeeld. Alle gegevens zijn fictief.</p>' : ''}
+      <button type="button" class="btn-text" id="resetBtn">Demo resetten</button>
+    </div>
     ${main}
   `;
   bind();
@@ -1134,8 +1179,15 @@ function openResetConfirm() {
 }
 
 function bind() {
+  document.getElementById('menuBtn')?.addEventListener('click', () => {
+    menuOpen = !menuOpen;
+    render();
+  });
   app.querySelectorAll('.viewbtn').forEach((btn) => btn.addEventListener('click', () => setView(btn.dataset.view)));
-  document.getElementById('resetBtn')?.addEventListener('click', openResetConfirm);
+  document.getElementById('resetBtn')?.addEventListener('click', () => {
+    menuOpen = false;
+    openResetConfirm();
+  });
 
   document.getElementById('speechBtn')?.addEventListener('click', onSpeechButton);
   document.getElementById('muteBtn')?.addEventListener('click', () => {
@@ -1154,7 +1206,10 @@ function bind() {
   document.getElementById('medTaken')?.addEventListener('click', () => applyEngine(confirmMedication(state, true)));
   document.getElementById('medSnooze')?.addEventListener('click', () => applyEngine(confirmMedication(state, false)));
   app.querySelectorAll('[data-scenario]').forEach((btn) => {
-    btn.addEventListener('click', () => applyEngine(startScenario(state, btn.dataset.scenario)));
+    btn.addEventListener('click', () => {
+      seniorPanel = 'home';
+      applyEngine(startScenario(state, btn.dataset.scenario));
+    });
   });
   document.getElementById('sosBtn')?.addEventListener('click', () => openEmergencyModal());
   document.getElementById('startDemoPersona')?.addEventListener('click', () => {
@@ -1189,6 +1244,10 @@ function bind() {
   });
   document.getElementById('moreBtn')?.addEventListener('click', () => {
     seniorPanel = 'more';
+    render();
+  });
+  document.getElementById('appointmentsBtn')?.addEventListener('click', () => {
+    seniorPanel = 'agenda';
     render();
   });
   document.getElementById('friendsBtn')?.addEventListener('click', () => {
