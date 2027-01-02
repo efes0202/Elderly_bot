@@ -124,6 +124,8 @@ try {
   await sleep(200);
   await evaluate('document.querySelector("[data-accept-friend]")?.click()');
   await sleep(400);
+  await evaluate('document.querySelector("[data-person=fr-marc]")?.click()');
+  await sleep(200);
   await evaluate('document.querySelector("[data-friend-link]")?.click()');
   await sleep(700);
   const friendUrl = await evaluate('document.getElementById("lastLink")?.innerText || ""');

@@ -358,6 +358,8 @@ try {
   await sleep(80);
   await evaluate('document.getElementById("friendsBtn").click()');
   await sleep(80);
+  await evaluate('document.querySelector("[data-person=fr-lea]")?.click()');
+  await sleep(80);
   await evaluate('document.querySelector("[data-invite-friend]")?.click()');
   await sleep(80);
   ok(await evaluate('document.getElementById("mailTitle")?.innerText.includes("klaarzetten")'), 'vrienduitnodiging vraagt bevestiging');
